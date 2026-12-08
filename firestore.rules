@@ -1,0 +1,968 @@
+rules_version = '2';
+
+// ===============================================================
+// Assumed Data Model
+// ===============================================================
+//
+// This security rules file assumes the following data structures under /families/{familyId}:
+//
+// Collection: /families/{familyId}
+// Document ID: familyId
+// Fields:
+//   - id: string (required, == familyId, 1..128 chars, immutable)
+//   - name: string (required, 1..120 chars)
+//   - createdBy: string (required, == request.auth.uid on create, 1..128 chars, immutable)
+//   - createdAt: string (required, ISO-8601 string, immutable)
+//   - updatedAt: string (required, ISO-8601 string)
+//
+// Collection: /families/{familyId}/members/{uid}
+// Document ID: uid (Firebase Auth UID)
+// Fields:
+//   - uid: string (required, == uid, 1..128 chars, immutable)
+//   - familyId: string (required, == familyId, 1..128 chars, immutable)
+//   - role: string (required, 'GUARDIAN' | 'CHILD', immutable)
+//   - displayName: string (required, 1..100 chars)
+//   - email: string (optional, valid email, <= 254 chars)
+//   - childId: string (optional; required when role == 'CHILD', 1..128 chars)
+//   - joinedAt: string (required, ISO-8601 string, immutable)
+//   - inviteId: string (optional; required when joining via invite acceptance, 1..128 chars)
+//
+// Collection: /families/{familyId}/invites/{inviteId}
+// Document ID: inviteId
+// Fields:
+//   - id, familyId, code, createdBy (immutable), status ('PENDING'|'ACCEPTED'|'REVOKED'|'EXPIRED'),
+//     acceptedBy?, acceptedAt?, expiresAt (immutable), createdAt (immutable)
+//
+// Collection: /families/{familyId}/children/{childId}
+// Document ID: childId
+// Fields:
+//   - id, familyId, authUid?, name, age (4..18), avatarIcon, pinHash,
+//     accessibilityPrefs, createdAt (immutable), updatedAt
+//
+// Collection: /families/{familyId}/taskTemplates/{templateId}
+// Document ID: templateId
+// Fields:
+//   - id, familyId, childId, title, description?, icon, skillCategory, steps, recurrence,
+//     period, scheduledTime?, timerMinutes?, confirmationLevel, points, choiceMode,
+//     choiceGroupId?, active, createdBy (immutable), createdAt (immutable), updatedAt
+//
+// Collection: /families/{familyId}/taskInstances/{instanceId}
+// Document ID: instanceId
+// Fields:
+//   - id, familyId, templateId, childId, scheduledDate, period, scheduledTime?,
+//     orderIndex, title, description?, icon, skillCategory, steps, timerMinutes?,
+//     confirmationLevel, points, choiceMode, choiceGroupId?, status, hadHelpRequest,
+//     helpRequests, startedAt?, pausedAt?, completedAt?, confirmedBy?, confirmedAt?,
+//     revisionNote?, revisedBy?, revisedAt?, createdAt (immutable), updatedAt
+//
+// Collection: /families/{familyId}/schoolEvents/{eventId}
+// Collection: /families/{familyId}/skillsProgress/{skillId}
+// Collection: /families/{familyId}/achievements/{achievementId}
+// Collection: /families/{familyId}/rewards/{rewardId}
+// Collection: /families/{familyId}/pointLedger/{entryId} (IMMUTABLE)
+// Collection: /families/{familyId}/redemptions/{redemptionId}
+// Collection: /families/{familyId}/alerts/{alertId}
+// Collection: /families/{familyId}/auditLogs/{logId} (IMMUTABLE)
+//
+// ===============================================================
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Default deny at root
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // ===============================================================
+    // Helper Functions
+    // ===============================================================
+
+    function isAuthenticated() {
+      return request.auth != null;
+    }
+
+    function isOwner(userId) {
+      return isAuthenticated() && request.auth.uid == userId;
+    }
+
+    function uidUnchanged() {
+      return !('uid' in request.resource.data) ||
+        request.resource.data.uid == request.auth.uid;
+    }
+
+    function uidNotModified() {
+      return !('uid' in request.resource.data) ||
+        request.resource.data.uid == resource.data.uid;
+    }
+
+    function familyPath(familyId) {
+      return /databases/$(database)/documents/families/$(familyId);
+    }
+
+    function memberPath(familyId, uid) {
+      return /databases/$(database)/documents/families/$(familyId)/members/$(uid);
+    }
+
+    function invitePath(familyId, inviteId) {
+      return /databases/$(database)/documents/families/$(familyId)/invites/$(inviteId);
+    }
+
+    function isFamilyMember(familyId) {
+      return isAuthenticated() && exists(memberPath(familyId, request.auth.uid));
+    }
+
+    function isGuardian(familyId) {
+      let path = memberPath(familyId, request.auth.uid);
+      return isAuthenticated() && exists(path) && get(path).data.role == 'GUARDIAN';
+    }
+
+    function isChildMemberMatches(path, childId) {
+      let m = get(path).data;
+      return m.role == 'CHILD' && ('childId' in m) && m.childId == childId;
+    }
+
+    function isChildFor(familyId, childId) {
+      let path = memberPath(familyId, request.auth.uid);
+      return isAuthenticated()
+        && exists(path)
+        && isChildMemberMatches(path, childId);
+    }
+
+    function memberMatchesChildOrGuardian(path) {
+      let m = get(path).data;
+      return m.role == 'GUARDIAN'
+        || (m.role == 'CHILD' && (resource == null || (('childId' in m) && m.childId == resource.data.childId)));
+    }
+
+    function canReadChildScoped(familyId) {
+      let path = memberPath(familyId, request.auth.uid);
+      return isAuthenticated() && exists(path) && memberMatchesChildOrGuardian(path);
+    }
+
+    function hasRequiredFields(fields) {
+      return request.resource.data.keys().hasAll(fields);
+    }
+
+    function hasOnlyAllowedFields(fields) {
+      return request.resource.data.keys().hasOnly(fields);
+    }
+
+    function areImmutableFieldsUnchanged(fields) {
+      return !request.resource.data.diff(resource.data).affectedKeys().hasAny(fields);
+    }
+
+    function isStr(val, minLen, maxLen) {
+      return val is string && val.size() >= minLen && val.size() <= maxLen;
+    }
+
+    function isOptStr(data, field, minLen, maxLen) {
+      return !(field in data) || (data[field] is string && data[field].size() >= minLen && data[field].size() <= maxLen);
+    }
+
+    function isValidEmail(email) {
+      return email is string
+        && email.size() >= 3
+        && email.size() <= 254
+        && email.matches('^[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\\.[a-zA-Z]{2,}$');
+    }
+
+    function isDateOnly(val) {
+      return val is string && val.size() == 10;
+    }
+
+    function isIsoTs(val) {
+      return val is string && val.size() >= 10 && val.size() <= 40;
+    }
+
+    function isOptIso(data, field) {
+      return !(field in data) || (data[field] is string && data[field].size() >= 10 && data[field].size() <= 40);
+    }
+
+    function isValidSkillCategory(category) {
+      return category in ['ORGANIZATION', 'STUDIES', 'SELF_CARE', 'COEXISTENCE'];
+    }
+
+    function isValidDayPeriod(period) {
+      return period in ['MORNING', 'AFTERNOON', 'NIGHT'];
+    }
+
+    function isValidConfirmationLevel(level) {
+      return level in ['AUTO', 'GUARDIAN_REQUIRED'];
+    }
+
+    function isValidChoiceMode(mode) {
+      return mode in ['NONE', 'FREE_ORDER', 'PICK_ONE_OF_THREE'];
+    }
+
+    function isValidTaskStatus(status) {
+      return status in [
+        'PENDING',
+        'IN_PROGRESS',
+        'PAUSED',
+        'HELP_REQUESTED',
+        'SKIPPED_BY_CHOICE',
+        'EXPIRED',
+        'AWAITING_CONFIRMATION',
+        'COMPLETED',
+        'NEEDS_REVISION',
+        'REVISED'
+      ];
+    }
+
+    // ===============================================================
+    // Domain Validators (Used in BOTH create and update)
+    // ===============================================================
+
+    function isValidFamily(data, familyId) {
+      return hasRequiredFields(['id', 'name', 'createdBy', 'createdAt', 'updatedAt'])
+        && hasOnlyAllowedFields(['id', 'name', 'createdBy', 'createdAt', 'updatedAt'])
+        && data.id == familyId
+        && isStr(data.id, 1, 128)
+        && isStr(data.name, 1, 120)
+        && isStr(data.createdBy, 1, 128)
+        && isIsoTs(data.createdAt)
+        && isIsoTs(data.updatedAt);
+    }
+
+    function isValidFamilyMember(data, familyId, uid) {
+      return hasRequiredFields(['uid', 'familyId', 'role', 'displayName', 'joinedAt'])
+        && hasOnlyAllowedFields(['uid', 'familyId', 'role', 'displayName', 'email', 'childId', 'joinedAt', 'inviteId'])
+        && data.uid == uid
+        && data.familyId == familyId
+        && isStr(data.uid, 1, 128)
+        && isStr(data.familyId, 1, 128)
+        && data.role in ['GUARDIAN', 'CHILD']
+        && isStr(data.displayName, 1, 100)
+        && (!('email' in data) || isValidEmail(data.email))
+        && (data.role != 'CHILD' || ('childId' in data && isStr(data.childId, 1, 128)))
+        && isOptStr(data, 'childId', 1, 128)
+        && isOptStr(data, 'inviteId', 1, 128)
+        && isIsoTs(data.joinedAt);
+    }
+
+    function inviteMatchesAcceptance(invPath, familyId) {
+      let invBefore = get(invPath).data;
+      let invAfter = getAfter(invPath).data;
+      return invBefore.familyId == familyId
+        && invBefore.status == 'PENDING'
+        && invAfter.status == 'ACCEPTED'
+        && invAfter.acceptedBy == request.auth.uid;
+    }
+
+    function isValidFamilyInvite(data, familyId, inviteId) {
+      return hasRequiredFields(['id', 'familyId', 'code', 'createdBy', 'status', 'expiresAt', 'createdAt'])
+        && hasOnlyAllowedFields(['id', 'familyId', 'code', 'createdBy', 'status', 'acceptedBy', 'acceptedAt', 'expiresAt', 'createdAt'])
+        && data.id == inviteId
+        && data.familyId == familyId
+        && isStr(data.id, 1, 128)
+        && isStr(data.familyId, 1, 128)
+        && isStr(data.code, 4, 32)
+        && isStr(data.createdBy, 1, 128)
+        && data.status in ['PENDING', 'ACCEPTED', 'REVOKED', 'EXPIRED']
+        && isOptStr(data, 'acceptedBy', 1, 128)
+        && isOptIso(data, 'acceptedAt')
+        && isIsoTs(data.expiresAt)
+        && isIsoTs(data.createdAt);
+    }
+
+    function isValidAccessibilityPrefs(prefs) {
+      return prefs is map
+        && prefs.keys().hasAll([
+          'fontScale',
+          'theme',
+          'highContrast',
+          'dyslexiaFont',
+          'simpleMode',
+          'reducedMotion',
+          'soundEnabled'
+        ])
+        && prefs.keys().hasOnly([
+          'fontScale',
+          'theme',
+          'highContrast',
+          'dyslexiaFont',
+          'simpleMode',
+          'reducedMotion',
+          'soundEnabled'
+        ])
+        && prefs.fontScale is number
+        && prefs.fontScale in [1, 1.0, 1.15, 1.3, 1.5]
+        && prefs.theme in ['light', 'dark']
+        && prefs.highContrast is bool
+        && prefs.dyslexiaFont is bool
+        && prefs.simpleMode is bool
+        && prefs.reducedMotion is bool
+        && prefs.soundEnabled is bool;
+    }
+
+    function isValidChildProfile(data, familyId, childId) {
+      return hasRequiredFields([
+          'id',
+          'familyId',
+          'name',
+          'age',
+          'avatarIcon',
+          'pinHash',
+          'accessibilityPrefs',
+          'createdAt',
+          'updatedAt'
+        ])
+        && hasOnlyAllowedFields([
+          'id',
+          'familyId',
+          'authUid',
+          'name',
+          'age',
+          'avatarIcon',
+          'pinHash',
+          'accessibilityPrefs',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.id == childId
+        && data.familyId == familyId
+        && isStr(data.id, 1, 128)
+        && isStr(data.familyId, 1, 128)
+        && isOptStr(data, 'authUid', 1, 128)
+        && isStr(data.name, 1, 100)
+        && data.age is int && data.age >= 4 && data.age <= 18
+        && isStr(data.avatarIcon, 1, 64)
+        && isStr(data.pinHash, 1, 256)
+        && isValidAccessibilityPrefs(data.accessibilityPrefs)
+        && isIsoTs(data.createdAt)
+        && isIsoTs(data.updatedAt);
+    }
+
+    function isValidTaskStep(step) {
+      return step is map
+        && step.keys().hasAll(['id', 'title', 'order'])
+        && step.keys().hasOnly(['id', 'title', 'order', 'completed'])
+        && isStr(step.id, 1, 128)
+        && isStr(step.title, 1, 200)
+        && step.order is int && step.order >= 0 && step.order <= 100
+        && (!('completed' in step) || step.completed is bool);
+    }
+
+    function isValidHelpRequestRecord(rec) {
+      return rec is map
+        && rec.keys().hasAll(['requestedAt', 'tag'])
+        && rec.keys().hasOnly(['requestedAt', 'tag', 'message'])
+        && isIsoTs(rec.requestedAt)
+        && rec.tag in ['DID_NOT_UNDERSTAND', 'NEED_MATERIAL', 'TOO_TIRED', 'OTHER']
+        && (!('message' in rec) || isStr(rec.message, 0, 500));
+    }
+
+    function isValidRecurrenceRule(rule) {
+      return rule is map
+        && rule.keys().hasAll(['frequency', 'startDate'])
+        && rule.keys().hasOnly(['frequency', 'daysOfWeek', 'startDate', 'endDate'])
+        && rule.frequency in ['ONCE', 'DAILY', 'WEEKLY']
+        && isDateOnly(rule.startDate)
+        && (!('endDate' in rule) || isDateOnly(rule.endDate))
+        && (!('daysOfWeek' in rule) || (rule.daysOfWeek is list && rule.daysOfWeek.size() <= 7))
+        && (rule.frequency != 'WEEKLY' || ('daysOfWeek' in rule && rule.daysOfWeek.size() >= 1));
+    }
+
+    function isValidTaskTemplate(data, familyId, templateId) {
+      let keys = data.keys();
+      return keys.hasAll([
+          'id', 'familyId', 'childId', 'title', 'icon', 'skillCategory', 'steps',
+          'recurrence', 'period', 'confirmationLevel', 'points', 'choiceMode',
+          'active', 'createdBy', 'createdAt', 'updatedAt'
+        ])
+        && keys.hasOnly([
+          'id', 'familyId', 'childId', 'title', 'description', 'icon', 'skillCategory',
+          'steps', 'recurrence', 'period', 'scheduledTime', 'timerMinutes',
+          'confirmationLevel', 'points', 'choiceMode', 'choiceGroupId',
+          'active', 'createdBy', 'createdAt', 'updatedAt'
+        ])
+        && data.id == templateId
+        && data.familyId == familyId
+        && isStr(data.id, 1, 128)
+        && isStr(data.childId, 1, 128)
+        && isStr(data.title, 1, 200)
+        && isOptStr(data, 'description', 0, 1000)
+        && isStr(data.icon, 1, 64)
+        && isValidSkillCategory(data.skillCategory)
+        && data.steps is list && data.steps.size() <= 30
+        && (data.steps.size() == 0 || isValidTaskStep(data.steps[0]))
+        && isValidRecurrenceRule(data.recurrence)
+        && isValidDayPeriod(data.period)
+        && isOptStr(data, 'scheduledTime', 1, 10)
+        && (!('timerMinutes' in data) || (data.timerMinutes is int && data.timerMinutes > 0 && data.timerMinutes <= 480))
+        && isValidConfirmationLevel(data.confirmationLevel)
+        && data.points is int && data.points >= 0 && data.points <= 10000
+        && isValidChoiceMode(data.choiceMode)
+        && isOptStr(data, 'choiceGroupId', 1, 128)
+        && data.active is bool
+        && isStr(data.createdBy, 1, 128)
+        && isIsoTs(data.createdAt)
+        && isIsoTs(data.updatedAt);
+    }
+
+    function isValidTaskInstance(data, familyId, instanceId) {
+      let keys = data.keys();
+      return keys.hasAll([
+          'id', 'familyId', 'templateId', 'childId', 'scheduledDate', 'period',
+          'orderIndex', 'title', 'icon', 'skillCategory', 'steps', 'confirmationLevel',
+          'points', 'choiceMode', 'status', 'hadHelpRequest', 'helpRequests',
+          'createdAt', 'updatedAt'
+        ])
+        && keys.size() <= 30
+        && data.id == instanceId
+        && data.familyId == familyId
+        && data.templateId is string && data.templateId.size() <= 128
+        && data.childId is string && data.childId.size() <= 128
+        && data.scheduledDate is string && data.scheduledDate.size() == 10
+        && data.period in ['MORNING', 'AFTERNOON', 'NIGHT']
+        && data.orderIndex is int && data.orderIndex >= 0 && data.orderIndex <= 1000
+        && data.title is string && data.title.size() > 0 && data.title.size() <= 200
+        && (!('description' in data) || (data.description is string && data.description.size() <= 1000))
+        && data.icon is string && data.icon.size() > 0 && data.icon.size() <= 64
+        && data.skillCategory in ['ORGANIZATION', 'STUDIES', 'SELF_CARE', 'COEXISTENCE']
+        && data.steps is list && data.steps.size() <= 30
+        && (!('timerMinutes' in data) || (data.timerMinutes is int && data.timerMinutes > 0 && data.timerMinutes <= 480))
+        && data.confirmationLevel in ['AUTO', 'GUARDIAN_REQUIRED']
+        && data.points is int && data.points >= 0 && data.points <= 10000
+        && data.choiceMode in ['NONE', 'FREE_ORDER', 'PICK_ONE_OF_THREE']
+        && data.status in ['PENDING', 'IN_PROGRESS', 'PAUSED', 'HELP_REQUESTED', 'SKIPPED_BY_CHOICE', 'EXPIRED', 'AWAITING_CONFIRMATION', 'COMPLETED', 'NEEDS_REVISION', 'REVISED']
+        && data.hadHelpRequest is bool
+        && data.helpRequests is list && data.helpRequests.size() <= 50
+        && (!('confirmedBy' in data) || (data.confirmedBy is string && data.confirmedBy.size() <= 128))
+        && (!('revisionNote' in data) || (data.revisionNote is string && data.revisionNote.size() <= 500))
+        && isStr(data.createdAt, 10, 40)
+        && isStr(data.updatedAt, 10, 40);
+    }
+
+    function isValidChildTaskTransition(prev, next, diffKeys) {
+      let noConfirmChange = !diffKeys.hasAny(['confirmedBy', 'confirmedAt']);
+      return (
+        (next.status == 'COMPLETED'
+          && prev.status == 'IN_PROGRESS'
+          && prev.confirmationLevel == 'AUTO'
+          && next.confirmedBy == 'AUTO'
+          && 'confirmedAt' in next)
+        || (noConfirmChange && (
+          (next.status == prev.status
+            && prev.status in ['PENDING', 'IN_PROGRESS', 'PAUSED', 'HELP_REQUESTED', 'NEEDS_REVISION'])
+          || (next.status == 'IN_PROGRESS'
+            && prev.status in ['PENDING', 'PAUSED', 'HELP_REQUESTED', 'NEEDS_REVISION'])
+          || (next.status == 'PAUSED' && prev.status == 'IN_PROGRESS')
+          || (next.status == 'HELP_REQUESTED' && prev.status == 'IN_PROGRESS' && next.hadHelpRequest == true)
+          || (next.status == 'SKIPPED_BY_CHOICE' && prev.status == 'PENDING' && prev.choiceMode == 'PICK_ONE_OF_THREE')
+          || (next.status == 'AWAITING_CONFIRMATION' && prev.status == 'IN_PROGRESS' && prev.confirmationLevel == 'GUARDIAN_REQUIRED')
+        ))
+      );
+    }
+
+    function canUpdateTaskInstance(familyId, instanceId) {
+      let data = request.resource.data;
+      let prev = resource.data;
+      let diffKeys = data.diff(prev).affectedKeys();
+      return !diffKeys.hasAny(['id', 'familyId', 'templateId', 'childId', 'scheduledDate', 'createdAt'])
+        && (
+          isGuardian(familyId)
+          || (isChildFor(familyId, prev.childId)
+            && diffKeys.hasOnly([
+              'status',
+              'steps',
+              'orderIndex',
+              'hadHelpRequest',
+              'helpRequests',
+              'startedAt',
+              'pausedAt',
+              'completedAt',
+              'confirmedBy',
+              'confirmedAt',
+              'updatedAt'
+            ])
+            && isValidChildTaskTransition(prev, data, diffKeys))
+        )
+        && isValidTaskInstance(data, familyId, instanceId);
+    }
+
+    function isValidSchoolEvent(data, familyId, eventId) {
+      return hasRequiredFields(['id', 'familyId', 'childId', 'title', 'type', 'date', 'createdBy', 'createdAt', 'updatedAt'])
+        && hasOnlyAllowedFields(['id', 'familyId', 'childId', 'title', 'description', 'type', 'date', 'time', 'subject', 'createdBy', 'createdAt', 'updatedAt'])
+        && data.id == eventId
+        && data.familyId == familyId
+        && isStr(data.id, 1, 128)
+        && isStr(data.childId, 1, 128)
+        && isStr(data.title, 1, 200)
+        && isOptStr(data, 'description', 0, 1000)
+        && data.type in ['EXAM', 'ASSIGNMENT', 'EVENT']
+        && isDateOnly(data.date)
+        && isOptStr(data, 'time', 1, 10)
+        && isOptStr(data, 'subject', 1, 100)
+        && isStr(data.createdBy, 1, 128)
+        && isIsoTs(data.createdAt)
+        && isIsoTs(data.updatedAt);
+    }
+
+    function isValidSkillStageForXp(xp, stage) {
+      return (xp >= 160 && stage == 'GUARDIAN')
+        || (xp >= 80 && xp < 160 && stage == 'TREE')
+        || (xp >= 30 && xp < 80 && stage == 'SPROUT')
+        || (xp < 30 && stage == 'SEED');
+    }
+
+    function isValidSkillProgress(data, familyId, skillId) {
+      return hasRequiredFields([
+          'id', 'familyId', 'childId', 'category', 'xp', 'stage',
+          'distinctActiveDays', 'dailyXpMap', 'autonomousCompletions',
+          'helpAssistedCompletions', 'updatedAt'
+        ])
+        && hasOnlyAllowedFields([
+          'id', 'familyId', 'childId', 'category', 'xp', 'stage',
+          'distinctActiveDays', 'dailyXpMap', 'autonomousCompletions',
+          'helpAssistedCompletions', 'updatedAt'
+        ])
+        && data.id == skillId
+        && data.familyId == familyId
+        && isStr(data.id, 1, 128)
+        && isStr(data.childId, 1, 128)
+        && isValidSkillCategory(data.category)
+        && skillId == data.childId + '_' + data.category
+        && data.xp is int && data.xp >= 0 && data.xp <= 1000000
+        && data.stage in ['SEED', 'SPROUT', 'TREE', 'GUARDIAN']
+        && isValidSkillStageForXp(data.xp, data.stage)
+        && data.distinctActiveDays is list && data.distinctActiveDays.size() <= 3650
+        && data.dailyXpMap is map && data.dailyXpMap.size() <= 3650
+        && data.autonomousCompletions is int && data.autonomousCompletions >= 0 && data.autonomousCompletions <= 100000
+        && data.helpAssistedCompletions is int && data.helpAssistedCompletions >= 0 && data.helpAssistedCompletions <= 100000
+        && isIsoTs(data.updatedAt);
+    }
+
+    function isValidAchievement(data, familyId, achievementId) {
+      return hasRequiredFields(['code', 'title', 'description', 'unlockedAt', 'childId'])
+        && hasOnlyAllowedFields(['code', 'title', 'description', 'unlockedAt', 'childId', 'id', 'familyId'])
+        && data.code in ['FIRST_STEP', 'BRAVE_COMMUNICATOR', 'CONSISTENT_WEEK', 'AUTONOMOUS_HERO']
+        && isStr(data.title, 1, 120)
+        && isStr(data.description, 1, 500)
+        && isIsoTs(data.unlockedAt)
+        && isStr(data.childId, 1, 128)
+        && (!('id' in data) || data.id == achievementId)
+        && (!('familyId' in data) || data.familyId == familyId);
+    }
+
+    function isValidReward(data, familyId, rewardId) {
+      return hasRequiredFields(['id', 'familyId', 'title', 'icon', 'costPoints', 'active', 'createdBy', 'createdAt', 'updatedAt'])
+        && hasOnlyAllowedFields(['id', 'familyId', 'title', 'description', 'icon', 'costPoints', 'active', 'createdBy', 'createdAt', 'updatedAt'])
+        && data.id == rewardId
+        && data.familyId == familyId
+        && isStr(data.id, 1, 128)
+        && isStr(data.title, 1, 200)
+        && isOptStr(data, 'description', 0, 1000)
+        && isStr(data.icon, 1, 64)
+        && data.costPoints is int && data.costPoints > 0 && data.costPoints <= 100000
+        && data.active is bool
+        && isStr(data.createdBy, 1, 128)
+        && isIsoTs(data.createdAt)
+        && isIsoTs(data.updatedAt);
+    }
+
+    function isValidPointLedgerEntry(data, familyId, entryId) {
+      return hasRequiredFields(['id', 'familyId', 'childId', 'type', 'amount', 'reason', 'referenceId', 'createdBy', 'createdAt'])
+        && hasOnlyAllowedFields(['id', 'familyId', 'childId', 'type', 'amount', 'reason', 'referenceId', 'createdBy', 'createdAt'])
+        && data.id == entryId
+        && data.familyId == familyId
+        && isStr(data.id, 1, 128)
+        && isStr(data.childId, 1, 128)
+        && data.type in ['TASK_CREDIT', 'TASK_REVERSAL', 'REDEMPTION_DEBIT']
+        && data.amount is int
+        && (
+          (data.type == 'TASK_CREDIT' && data.amount >= 0 && data.amount <= 10000)
+          || (data.type in ['TASK_REVERSAL', 'REDEMPTION_DEBIT'] && data.amount <= 0 && data.amount >= -100000)
+        )
+        && isStr(data.reason, 1, 500)
+        && isStr(data.referenceId, 1, 128)
+        && isStr(data.createdBy, 1, 128)
+        && isIsoTs(data.createdAt);
+    }
+
+    function childAutoTaskMatches(familyId, data) {
+      let taskAfter = getAfter(/databases/$(database)/documents/families/$(familyId)/taskInstances/$(data.referenceId)).data;
+      return taskAfter.familyId == familyId
+        && taskAfter.childId == data.childId
+        && taskAfter.confirmationLevel == 'AUTO'
+        && taskAfter.status == 'COMPLETED'
+        && taskAfter.points == data.amount;
+    }
+
+    function isValidChildAutoTaskCredit(familyId, data) {
+      return isChildFor(familyId, data.childId)
+        && data.id == 'task_' + data.referenceId
+        && data.type == 'TASK_CREDIT'
+        && childAutoTaskMatches(familyId, data);
+    }
+
+    function isValidRedemption(data, familyId, redemptionId) {
+      return hasRequiredFields(['id', 'familyId', 'childId', 'rewardId', 'rewardTitle', 'costPoints', 'idempotencyKey', 'status', 'requestedAt'])
+        && hasOnlyAllowedFields(['id', 'familyId', 'childId', 'rewardId', 'rewardTitle', 'costPoints', 'idempotencyKey', 'status', 'requestedAt', 'resolvedBy', 'resolvedAt', 'resolutionNote'])
+        && data.id == redemptionId
+        && data.familyId == familyId
+        && isStr(data.id, 1, 128)
+        && isStr(data.childId, 1, 128)
+        && isStr(data.rewardId, 1, 128)
+        && isStr(data.rewardTitle, 1, 200)
+        && data.costPoints is int && data.costPoints > 0 && data.costPoints <= 100000
+        && isStr(data.idempotencyKey, 1, 128)
+        && data.status in ['REDEMPTION_REQUESTED', 'APPROVED', 'ON_HOLD_BALANCE', 'CANCELLED']
+        && isIsoTs(data.requestedAt)
+        && isOptStr(data, 'resolvedBy', 1, 128)
+        && isOptIso(data, 'resolvedAt')
+        && isOptStr(data, 'resolutionNote', 0, 500);
+    }
+
+    function isValidFamilyAlert(data, familyId, alertId) {
+      return hasRequiredFields(['id', 'familyId', 'childId', 'type', 'severity', 'title', 'message', 'referenceId', 'read', 'createdAt'])
+        && hasOnlyAllowedFields(['id', 'familyId', 'childId', 'type', 'severity', 'title', 'message', 'referenceId', 'read', 'createdAt', 'resolvedAt'])
+        && data.id == alertId
+        && data.familyId == familyId
+        && isStr(data.id, 1, 128)
+        && isStr(data.childId, 1, 128)
+        && data.type in ['HELP_REQUESTED', 'AWAITING_CONFIRMATION', 'REDEMPTION_REQUESTED', 'REDEMPTION_ON_HOLD_BALANCE']
+        && data.severity in ['INFO', 'PRIORITY']
+        && isStr(data.title, 1, 200)
+        && isStr(data.message, 1, 500)
+        && isStr(data.referenceId, 1, 128)
+        && data.read is bool
+        && isIsoTs(data.createdAt)
+        && isOptIso(data, 'resolvedAt');
+    }
+
+    function isValidAuditLogEntry(data, familyId, logId) {
+      return hasRequiredFields(['id', 'familyId', 'actorUid', 'actorRole', 'action', 'targetType', 'targetId', 'createdAt'])
+        && hasOnlyAllowedFields(['id', 'familyId', 'actorUid', 'actorRole', 'action', 'targetType', 'targetId', 'metadata', 'createdAt'])
+        && data.id == logId
+        && data.familyId == familyId
+        && isStr(data.id, 1, 128)
+        && isStr(data.actorUid, 1, 128)
+        && data.actorRole in ['GUARDIAN', 'CHILD', 'SYSTEM']
+        && isStr(data.action, 1, 128)
+        && isStr(data.targetType, 1, 64)
+        && isStr(data.targetId, 1, 128)
+        && (!('metadata' in data) || (data.metadata is map && data.metadata.size() <= 20))
+        && isIsoTs(data.createdAt);
+    }
+
+    // ===============================================================
+    // Family Root & Subcollection Rules
+    // ===============================================================
+
+    match /families/{familyId} {
+      allow read: if isFamilyMember(familyId);
+
+      // Bootstrap exception: authenticated creator creates the family root document
+      allow create: if isAuthenticated()
+        && !exists(familyPath(familyId))
+        && request.resource.data.createdBy == request.auth.uid
+        && isValidFamily(request.resource.data, familyId);
+
+      allow update: if isGuardian(familyId)
+        && isValidFamily(request.resource.data, familyId)
+        && areImmutableFieldsUnchanged(['id', 'createdBy', 'createdAt']);
+
+      allow delete: if false;
+
+      // -------------------------------------------------------------
+      // Members (contains optional email PII: readable by self or GUARDIAN only)
+      // -------------------------------------------------------------
+      match /members/{uid} {
+        allow read: if isOwner(uid) || isGuardian(familyId);
+
+        // Allowed creation paths:
+        // 1. Bootstrap owner matching family.createdBy (via getAfter for atomic batch/tx)
+        // 2. Existing GUARDIAN adding a member (e.g., child authUid or co-guardian)
+        // 3. New GUARDIAN joining via a matching PENDING -> ACCEPTED invite
+        allow create: if isAuthenticated()
+          && isValidFamilyMember(request.resource.data, familyId, uid)
+          && (
+            (isOwner(uid)
+              && uidUnchanged()
+              && request.resource.data.role == 'GUARDIAN'
+              && getAfter(familyPath(familyId)).data.createdBy == request.auth.uid)
+            || isGuardian(familyId)
+            || (isOwner(uid)
+              && uidUnchanged()
+              && request.resource.data.role == 'GUARDIAN'
+              && 'inviteId' in request.resource.data
+              && exists(invitePath(familyId, request.resource.data.inviteId))
+              && inviteMatchesAcceptance(invitePath(familyId, request.resource.data.inviteId), familyId))
+          );
+
+        allow update: if isGuardian(familyId)
+          && uidNotModified()
+          && isValidFamilyMember(request.resource.data, familyId, uid)
+          && areImmutableFieldsUnchanged(['uid', 'familyId', 'role', 'joinedAt']);
+
+        allow delete: if isGuardian(familyId) && request.auth.uid != uid;
+      }
+
+      // -------------------------------------------------------------
+      // Invites
+      // -------------------------------------------------------------
+      match /invites/{inviteId} {
+        allow read: if isGuardian(familyId)
+          || (isAuthenticated() && resource.data.status == 'PENDING');
+
+        allow create: if isGuardian(familyId)
+          && isValidFamilyInvite(request.resource.data, familyId, inviteId)
+          && request.resource.data.status == 'PENDING'
+          && request.resource.data.createdBy == request.auth.uid
+          && !('acceptedBy' in request.resource.data)
+          && !('acceptedAt' in request.resource.data);
+
+        allow update: if isValidFamilyInvite(request.resource.data, familyId, inviteId)
+          && areImmutableFieldsUnchanged(['id', 'familyId', 'code', 'createdBy', 'expiresAt', 'createdAt'])
+          && (
+            (isGuardian(familyId)
+              && resource.data.status == 'PENDING'
+              && request.resource.data.status in ['REVOKED', 'EXPIRED'])
+            || (isAuthenticated()
+              && resource.data.status == 'PENDING'
+              && request.resource.data.status == 'ACCEPTED'
+              && request.resource.data.acceptedBy == request.auth.uid
+              && 'acceptedAt' in request.resource.data
+              && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status', 'acceptedBy', 'acceptedAt']))
+          );
+
+        allow delete: if isGuardian(familyId);
+      }
+
+      // -------------------------------------------------------------
+      // Children
+      // -------------------------------------------------------------
+      match /children/{childId} {
+        allow read: if isGuardian(familyId) || isChildFor(familyId, childId);
+
+        allow create: if isGuardian(familyId)
+          && isValidChildProfile(request.resource.data, familyId, childId);
+
+        allow update: if areImmutableFieldsUnchanged(['id', 'familyId', 'createdAt'])
+          && (
+            isGuardian(familyId)
+            || (isChildFor(familyId, childId)
+              && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['accessibilityPrefs', 'updatedAt']))
+          )
+          && isValidChildProfile(request.resource.data, familyId, childId);
+
+        allow delete: if isGuardian(familyId);
+      }
+
+      // -------------------------------------------------------------
+      // Task Templates
+      // -------------------------------------------------------------
+      match /taskTemplates/{templateId} {
+        allow get: if canReadChildScoped(familyId);
+        allow list: if isGuardian(familyId)
+          || isChildFor(familyId, resource.data.childId);
+
+        allow create: if isGuardian(familyId)
+          && isValidTaskTemplate(request.resource.data, familyId, templateId)
+          && request.resource.data.createdBy == request.auth.uid;
+
+        allow update: if isGuardian(familyId)
+          && isValidTaskTemplate(request.resource.data, familyId, templateId)
+          && areImmutableFieldsUnchanged(['id', 'familyId', 'createdBy', 'createdAt']);
+
+        allow delete: if isGuardian(familyId);
+      }
+
+      // -------------------------------------------------------------
+      // Task Instances
+      // -------------------------------------------------------------
+      match /taskInstances/{instanceId} {
+        allow get: if canReadChildScoped(familyId);
+        allow list: if isGuardian(familyId)
+          || isChildFor(familyId, resource.data.childId);
+
+        allow create: if isGuardian(familyId)
+          && isValidTaskInstance(request.resource.data, familyId, instanceId);
+
+        allow update: if canUpdateTaskInstance(familyId, instanceId);
+
+        allow delete: if isGuardian(familyId);
+      }
+
+      // -------------------------------------------------------------
+      // School Events
+      // -------------------------------------------------------------
+      match /schoolEvents/{eventId} {
+        allow get: if canReadChildScoped(familyId);
+        allow list: if isGuardian(familyId)
+          || isChildFor(familyId, resource.data.childId);
+
+        allow create: if isGuardian(familyId)
+          && isValidSchoolEvent(request.resource.data, familyId, eventId)
+          && request.resource.data.createdBy == request.auth.uid;
+
+        allow update: if isGuardian(familyId)
+          && isValidSchoolEvent(request.resource.data, familyId, eventId)
+          && areImmutableFieldsUnchanged(['id', 'familyId', 'createdBy', 'createdAt']);
+
+        allow delete: if isGuardian(familyId);
+      }
+
+      // -------------------------------------------------------------
+      // Skills Progress
+      // -------------------------------------------------------------
+      match /skillsProgress/{skillId} {
+        allow get: if canReadChildScoped(familyId);
+        allow list: if isGuardian(familyId)
+          || isChildFor(familyId, resource.data.childId);
+
+        allow create: if isValidSkillProgress(request.resource.data, familyId, skillId)
+          && (
+            isGuardian(familyId)
+            || isChildFor(familyId, request.resource.data.childId)
+          );
+
+        allow update: if isValidSkillProgress(request.resource.data, familyId, skillId)
+          && areImmutableFieldsUnchanged(['id', 'familyId', 'childId', 'category'])
+          && (
+            isGuardian(familyId)
+            || (isChildFor(familyId, resource.data.childId)
+              && request.resource.data.xp >= resource.data.xp)
+          );
+
+        allow delete: if isGuardian(familyId);
+      }
+
+      // -------------------------------------------------------------
+      // Achievements
+      // -------------------------------------------------------------
+      match /achievements/{achievementId} {
+        allow get: if canReadChildScoped(familyId);
+        allow list: if isGuardian(familyId)
+          || isChildFor(familyId, resource.data.childId);
+
+        allow create: if isValidAchievement(request.resource.data, familyId, achievementId)
+          && (
+            isGuardian(familyId)
+            || isChildFor(familyId, request.resource.data.childId)
+          );
+
+        allow update: if isValidAchievement(request.resource.data, familyId, achievementId)
+          && areImmutableFieldsUnchanged(['code', 'childId', 'unlockedAt'])
+          && (
+            isGuardian(familyId)
+            || isChildFor(familyId, resource.data.childId)
+          );
+
+        allow delete: if isGuardian(familyId);
+      }
+
+      // -------------------------------------------------------------
+      // Rewards (Catalog managed strictly by GUARDIAN)
+      // -------------------------------------------------------------
+      match /rewards/{rewardId} {
+        allow read: if isFamilyMember(familyId);
+
+        allow create: if isGuardian(familyId)
+          && isValidReward(request.resource.data, familyId, rewardId)
+          && request.resource.data.createdBy == request.auth.uid;
+
+        allow update: if isGuardian(familyId)
+          && isValidReward(request.resource.data, familyId, rewardId)
+          && areImmutableFieldsUnchanged(['id', 'familyId', 'createdBy', 'createdAt']);
+
+        allow delete: if isGuardian(familyId);
+      }
+
+      // -------------------------------------------------------------
+      // Point Ledger (Append-only, strictly immutable)
+      // -------------------------------------------------------------
+      match /pointLedger/{entryId} {
+        allow get: if canReadChildScoped(familyId);
+        allow list: if isGuardian(familyId)
+          || isChildFor(familyId, resource.data.childId);
+
+        allow create: if isAuthenticated()
+          && request.resource.data.createdBy == request.auth.uid
+          && (
+            (isGuardian(familyId)
+              && request.resource.data.type in ['TASK_CREDIT', 'TASK_REVERSAL', 'REDEMPTION_DEBIT'])
+            || isValidChildAutoTaskCredit(familyId, request.resource.data)
+          )
+          && isValidPointLedgerEntry(request.resource.data, familyId, entryId);
+
+        allow update, delete: if false;
+      }
+
+      // -------------------------------------------------------------
+      // Redemptions
+      // -------------------------------------------------------------
+      match /redemptions/{redemptionId} {
+        allow get: if canReadChildScoped(familyId);
+        allow list: if isGuardian(familyId)
+          || isChildFor(familyId, resource.data.childId);
+
+        allow create: if (
+            isGuardian(familyId)
+            || (isChildFor(familyId, request.resource.data.childId)
+              && request.resource.data.status == 'REDEMPTION_REQUESTED'
+              && request.resource.data.costPoints > 0
+              && !('resolvedBy' in request.resource.data)
+              && !('resolvedAt' in request.resource.data)
+              && !('resolutionNote' in request.resource.data))
+          )
+          && isValidRedemption(request.resource.data, familyId, redemptionId);
+
+        allow update: if isGuardian(familyId)
+          && isValidRedemption(request.resource.data, familyId, redemptionId)
+          && areImmutableFieldsUnchanged([
+            'id',
+            'familyId',
+            'childId',
+            'rewardId',
+            'rewardTitle',
+            'costPoints',
+            'idempotencyKey',
+            'requestedAt'
+          ]);
+
+        allow delete: if isGuardian(familyId);
+      }
+
+      // -------------------------------------------------------------
+      // Alerts
+      // -------------------------------------------------------------
+      match /alerts/{alertId} {
+        allow get: if canReadChildScoped(familyId);
+        allow list: if isGuardian(familyId)
+          || isChildFor(familyId, resource.data.childId);
+
+        allow create: if (
+            isGuardian(familyId)
+            || (isChildFor(familyId, request.resource.data.childId)
+              && request.resource.data.type in ['HELP_REQUESTED', 'AWAITING_CONFIRMATION', 'REDEMPTION_REQUESTED']
+              && request.resource.data.read == false)
+          )
+          && isValidFamilyAlert(request.resource.data, familyId, alertId);
+
+        allow update: if isGuardian(familyId)
+          && isValidFamilyAlert(request.resource.data, familyId, alertId)
+          && areImmutableFieldsUnchanged(['id', 'familyId', 'childId', 'type', 'referenceId', 'createdAt']);
+
+        allow delete: if isGuardian(familyId);
+      }
+
+      // -------------------------------------------------------------
+      // Audit Logs (Append-only, strictly immutable)
+      // -------------------------------------------------------------
+      match /auditLogs/{logId} {
+        allow read: if isGuardian(familyId);
+
+        allow create: if isAuthenticated()
+          && existsAfter(memberPath(familyId, request.auth.uid))
+          && isValidAuditLogEntry(request.resource.data, familyId, logId)
+          && request.resource.data.actorUid == request.auth.uid
+          && request.resource.data.actorRole == getAfter(memberPath(familyId, request.auth.uid)).data.role;
+
+        allow update, delete: if false;
+      }
+    }
+  }
+}

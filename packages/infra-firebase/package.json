@@ -1,0 +1,33 @@
+{
+  "name": "@parenting-tools/infra-firebase",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    }
+  },
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "lint": "eslint src tests",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "test": "vitest run tests/unit --passWithNoTests",
+    "test:unit": "vitest run tests/unit --passWithNoTests",
+    "test:integration": "vitest run tests/integration",
+    "seed": "tsx src/seed.ts"
+  },
+  "dependencies": {
+    "@parenting-tools/application": "workspace:*",
+    "@parenting-tools/domain": "workspace:*",
+    "firebase": "^11.1.0"
+  },
+  "devDependencies": {
+    "@firebase/rules-unit-testing": "^4.0.0",
+    "@types/node": "^22.10.2",
+    "tsx": "^4.19.2"
+  }
+}
