@@ -1,0 +1,20 @@
+{
+  "expo": {
+    "name": "Autonominhos",
+    "slug": "autonominhos",
+    "version": "0.1.0",
+    "scheme": "autonominhos",
+    "orientation": "portrait",
+    "userInterfaceStyle": "automatic",
+    "backgroundColor": "#FBF8F3",
+    "newArchEnabled": true,
+    "android": {
+      "package": "com.autonominhos.app"
+    },
+    "ios": {
+      "bundleIdentifier": "com.autonominhos.app",
+      "supportsTablet": true
+    },
+    "plugins": ["expo-font"]
+  }
+}

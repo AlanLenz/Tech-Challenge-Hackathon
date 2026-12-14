@@ -1,0 +1,53 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+:root {
+  --bg-base: #fbf8f3;
+  --bg-superficie: #ffffff;
+  --bg-suave: #f3eee6;
+  --borda-padrao: #e4ddd2;
+  --texto-principal: #1f1c19;
+  --texto-secundario: #635c52;
+  --marca-pais: #3a6fd8;
+  --marca-pais-suave: #eaf0fc;
+  --marca-crianca: #237a4c;
+  --marca-crianca-suave: #e8f5ee;
+  --texto-sobre-marca: #ffffff;
+  --texto-sobre-crianca: #ffffff;
+  --ajuda-principal: #7457c9;
+  --ajuda-suave: #ece6fa;
+  --texto-sobre-ajuda: #ffffff;
+  --conquista-suave: #fff1cc;
+  --conquista-sol: #f5b83d;
+  --conquista-texto: #8a5a00;
+  --status-feito: #237a4c;
+  --status-pendente: #a8481a;
+  --status-pendente-suave: #fde6d6;
+  --foco-anel: #3a6fd8;
+  --periodo-manha: #ffe9b8;
+  --periodo-tarde: #cfe6ff;
+  --periodo-noite: #3b3a6b;
+  --periodo-noite-texto: #ffffff;
+  --font-display: var(--font-nunito), 'Nunito', system-ui, -apple-system, sans-serif;
+  --font-body:
+    var(--font-atkinson), 'Atkinson Hyperlegible Next', system-ui, -apple-system, sans-serif;
+  --font-scale: 1;
+  --letter-spacing: 0em;
+  --line-height: 1.5;
+  --border-width: 1px;
+  --transition-duration: 250ms;
+}
+
+body {
+  background-color: var(--bg-base);
+  color: var(--texto-principal);
+  font-family: var(--font-body);
+  line-height: var(--line-height);
+  letter-spacing: var(--letter-spacing);
+}
+
+:focus-visible {
+  outline: 3px solid var(--foco-anel);
+  outline-offset: 2px;
+}
