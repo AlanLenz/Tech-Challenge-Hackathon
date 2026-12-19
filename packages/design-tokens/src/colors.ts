@@ -11,14 +11,20 @@ export interface ColorPalette {
   primary: string;
   onPrimary: string;
   primarySoft: string;
+  /** Guardian brand color for text and icons on `primarySoft` (AA in every theme). */
+  primaryOnSoft: string;
   /** Child brand token & done state (Verde-broto). */
   accent: string;
   onAccent: string;
   accentSoft: string;
+  /** Child brand color for text and icons on `accentSoft`. */
+  accentOnSoft: string;
   /** "Preciso de ajuda" supportive action token (Lilás-ajuda). */
   help: string;
   onHelp: string;
   helpSoft: string;
+  /** Help color for text and icons on `helpSoft`. */
+  helpOnSoft: string;
   /** Achievement & rewards fill (Amarelo-sol — fill only on light backgrounds). */
   achievementBg: string;
   achievementSolid: string;
@@ -104,12 +110,15 @@ export const COLOR_PALETTES: Record<ThemeVariant, ColorPalette> = {
     primary: PRIMITIVE_COLORS.azul[500],
     onPrimary: PRIMITIVE_COLORS.neutro[0],
     primarySoft: PRIMITIVE_COLORS.azul[50],
+    primaryOnSoft: PRIMITIVE_COLORS.azul[700],
     accent: PRIMITIVE_COLORS.verde[600],
     onAccent: PRIMITIVE_COLORS.neutro[0],
     accentSoft: PRIMITIVE_COLORS.verde[50],
+    accentOnSoft: PRIMITIVE_COLORS.verde[600],
     help: PRIMITIVE_COLORS.lilas[600],
     onHelp: PRIMITIVE_COLORS.neutro[0],
     helpSoft: PRIMITIVE_COLORS.lilas[100],
+    helpOnSoft: PRIMITIVE_COLORS.lilas[800],
     achievementBg: PRIMITIVE_COLORS.sol[100],
     achievementSolid: PRIMITIVE_COLORS.sol[500],
     achievementText: PRIMITIVE_COLORS.sol[700],
@@ -133,12 +142,15 @@ export const COLOR_PALETTES: Record<ThemeVariant, ColorPalette> = {
     primary: PRIMITIVE_COLORS.azul[300],
     onPrimary: PRIMITIVE_COLORS.neutro[950],
     primarySoft: PRIMITIVE_COLORS.azul[900],
+    primaryOnSoft: PRIMITIVE_COLORS.azul[300],
     accent: PRIMITIVE_COLORS.verde[300],
     onAccent: PRIMITIVE_COLORS.neutro[950],
     accentSoft: PRIMITIVE_COLORS.verde[900],
+    accentOnSoft: PRIMITIVE_COLORS.verde[300],
     help: PRIMITIVE_COLORS.lilas[300],
     onHelp: PRIMITIVE_COLORS.neutro[950],
     helpSoft: PRIMITIVE_COLORS.lilas[800],
+    helpOnSoft: PRIMITIVE_COLORS.lilas[300],
     achievementBg: PRIMITIVE_COLORS.neutro[800],
     achievementSolid: PRIMITIVE_COLORS.sol[500],
     achievementText: PRIMITIVE_COLORS.sol[300],
@@ -162,12 +174,15 @@ export const COLOR_PALETTES: Record<ThemeVariant, ColorPalette> = {
     primary: PRIMITIVE_COLORS.azul[900],
     onPrimary: PRIMITIVE_COLORS.neutro[0],
     primarySoft: PRIMITIVE_COLORS.azul[50],
+    primaryOnSoft: PRIMITIVE_COLORS.azul[900],
     accent: PRIMITIVE_COLORS.verde[800],
     onAccent: PRIMITIVE_COLORS.neutro[0],
     accentSoft: PRIMITIVE_COLORS.verde[50],
+    accentOnSoft: PRIMITIVE_COLORS.verde[800],
     help: PRIMITIVE_COLORS.lilas[800],
     onHelp: PRIMITIVE_COLORS.neutro[0],
     helpSoft: PRIMITIVE_COLORS.lilas[100],
+    helpOnSoft: PRIMITIVE_COLORS.lilas[800],
     achievementBg: PRIMITIVE_COLORS.sol[100],
     achievementSolid: PRIMITIVE_COLORS.sol[500],
     achievementText: PRIMITIVE_COLORS.laranja[900],
@@ -191,12 +206,15 @@ export const COLOR_PALETTES: Record<ThemeVariant, ColorPalette> = {
     primary: PRIMITIVE_COLORS.azul[100],
     onPrimary: PRIMITIVE_COLORS.neutro[1000],
     primarySoft: PRIMITIVE_COLORS.azul[900],
+    primaryOnSoft: PRIMITIVE_COLORS.azul[100],
     accent: PRIMITIVE_COLORS.verde[100],
     onAccent: PRIMITIVE_COLORS.neutro[1000],
     accentSoft: PRIMITIVE_COLORS.verde[900],
+    accentOnSoft: PRIMITIVE_COLORS.verde[100],
     help: PRIMITIVE_COLORS.lilas[100],
     onHelp: PRIMITIVE_COLORS.neutro[1000],
     helpSoft: PRIMITIVE_COLORS.lilas[800],
+    helpOnSoft: PRIMITIVE_COLORS.lilas[100],
     achievementBg: PRIMITIVE_COLORS.neutro[900],
     achievementSolid: PRIMITIVE_COLORS.sol[500],
     achievementText: PRIMITIVE_COLORS.sol[100],
