@@ -14,6 +14,9 @@ describe('Autonominhos Design Tokens WCAG Contrast Compliance', () => {
       expect(getContrastRatio(p.onHelp, p.help)).toBeGreaterThanOrEqual(4.5);
       expect(getContrastRatio(p.achievementText, p.achievementBg)).toBeGreaterThanOrEqual(4.5);
       expect(getContrastRatio(p.warningText, p.warningBg)).toBeGreaterThanOrEqual(4.5);
+      expect(getContrastRatio(p.primaryOnSoft, p.primarySoft)).toBeGreaterThanOrEqual(4.5);
+      expect(getContrastRatio(p.accentOnSoft, p.accentSoft)).toBeGreaterThanOrEqual(4.5);
+      expect(getContrastRatio(p.helpOnSoft, p.helpSoft)).toBeGreaterThanOrEqual(4.5);
     }
   });
 
@@ -28,6 +31,9 @@ describe('Autonominhos Design Tokens WCAG Contrast Compliance', () => {
       expect(getContrastRatio(p.onHelp, p.help)).toBeGreaterThanOrEqual(7.0);
       expect(getContrastRatio(p.achievementText, p.achievementBg)).toBeGreaterThanOrEqual(7.0);
       expect(getContrastRatio(p.warningText, p.warningBg)).toBeGreaterThanOrEqual(7.0);
+      expect(getContrastRatio(p.primaryOnSoft, p.primarySoft)).toBeGreaterThanOrEqual(7.0);
+      expect(getContrastRatio(p.accentOnSoft, p.accentSoft)).toBeGreaterThanOrEqual(7.0);
+      expect(getContrastRatio(p.helpOnSoft, p.helpSoft)).toBeGreaterThanOrEqual(7.0);
     }
   });
 });

@@ -1,5 +1,5 @@
-import { DesignPreviewShell } from '@/components/DesignPreviewShell';
+import { AppShell } from '@/components/AppShell';
 
 export default function HomePage() {
-  return <DesignPreviewShell />;
+  return <AppShell />;
 }

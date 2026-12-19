@@ -2,6 +2,7 @@
 @tailwind components;
 @tailwind utilities;
 
+/* Light theme defaults; AccessibilityProvider overwrites them on <html> from the design tokens. */
 :root {
   --bg-base: #fbf8f3;
   --bg-superficie: #ffffff;
@@ -11,12 +12,15 @@
   --texto-secundario: #635c52;
   --marca-pais: #3a6fd8;
   --marca-pais-suave: #eaf0fc;
+  --marca-pais-texto: #2550a8;
   --marca-crianca: #237a4c;
   --marca-crianca-suave: #e8f5ee;
+  --marca-crianca-texto: #237a4c;
   --texto-sobre-marca: #ffffff;
   --texto-sobre-crianca: #ffffff;
   --ajuda-principal: #7457c9;
   --ajuda-suave: #ece6fa;
+  --ajuda-texto: #4a3290;
   --texto-sobre-ajuda: #ffffff;
   --conquista-suave: #fff1cc;
   --conquista-sol: #f5b83d;
@@ -37,6 +41,12 @@
   --line-height: 1.5;
   --border-width: 1px;
   --transition-duration: 250ms;
+  /* Pais: 48px. Criança: 64px (Simple Mode also uses it). */
+  --touch-target: 48px;
+}
+
+html[data-mode='simple'] {
+  --touch-target: 64px;
 }
 
 body {
@@ -45,9 +55,92 @@ body {
   font-family: var(--font-body);
   line-height: var(--line-height);
   letter-spacing: var(--letter-spacing);
+  transition:
+    background-color var(--transition-duration) ease-out,
+    color var(--transition-duration) ease-out;
 }
 
-:focus-visible {
+/* Figma: anel azul de 3px + respiro branco de 2px. */
+:focus-visible,
+.focus-ring-within:has(:focus-visible) {
   outline: 3px solid var(--foco-anel);
   outline-offset: 2px;
+  box-shadow: 0 0 0 2px var(--bg-superficie);
+}
+
+/* The ring is drawn on the wrapping label instead. */
+.focus-ring-within :focus-visible {
+  outline: none;
+  box-shadow: none;
+}
+
+/* Tailwind text utilities set their own line height, and form controls reset spacing. */
+html[data-font='dyslexia'] :is(p, li, label, legend, span, button, input, select, dd, dt) {
+  line-height: var(--line-height);
+  letter-spacing: var(--letter-spacing);
+}
+
+/* Lexend titles use SemiBold (Figma: Dislexia/Título). */
+html[data-font='dyslexia'] :is(h1, h2, h3, .font-display) {
+  font-weight: 600;
+  letter-spacing: var(--letter-spacing);
+}
+
+/* Interruptor (Figma: Baixo estímulo). The knob position shows the state, not only the color. */
+.switch {
+  appearance: none;
+  position: relative;
+  flex-shrink: 0;
+  width: 3rem;
+  height: 1.75rem;
+  border-radius: 999px;
+  border: 2px solid var(--borda-padrao);
+  background-color: var(--bg-suave);
+  cursor: pointer;
+  transition: background-color var(--transition-duration) ease-out;
+}
+
+.switch::before {
+  content: '';
+  position: absolute;
+  top: 2px;
+  left: 2px;
+  width: calc(1.75rem - 8px);
+  height: calc(1.75rem - 8px);
+  border-radius: 999px;
+  background-color: var(--bg-superficie);
+  box-shadow: 0 1px 3px rgb(0 0 0 / 0.3);
+  transition: transform var(--transition-duration) ease-out;
+}
+
+.switch:checked {
+  border-color: var(--marca-pais);
+  background-color: var(--marca-pais);
+}
+
+.switch:checked::before {
+  transform: translateX(1.25rem);
+}
+
+html[data-contrast='high'] .switch {
+  border-color: var(--texto-principal);
+}
+
+html[data-motion='reduced'] *,
+html[data-motion='reduced'] *::before,
+html[data-motion='reduced'] *::after {
+  animation: none !important;
+  transition: none !important;
+  scroll-behavior: auto !important;
+}
+
+/* The operating system setting is honoured even with the app preference off. */
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation: none !important;
+    transition: none !important;
+    scroll-behavior: auto !important;
+  }
 }

@@ -48,11 +48,22 @@ export function AutonominhosSymbol({ size = 40 }: { size?: number }) {
   );
 }
 
-export function AutonominhosLogo() {
+const WORDMARK_SIZES = {
+  md: 'text-2xl sm:text-[28px]',
+  /** Figma "Web · Painel / Menu": símbolo 36px, wordmark 23,4px. */
+  sm: 'text-[1.4625rem]',
+} as const;
+
+export function AutonominhosLogo({ size = 'md' }: { size?: keyof typeof WORDMARK_SIZES }) {
   return (
-    <div className="inline-flex items-center gap-2.5" aria-label="Autonominhos">
-      <AutonominhosSymbol size={40} />
-      <span className="font-display text-2xl font-extrabold tracking-tight text-ink sm:text-[28px]">
+    <div
+      className={`inline-flex items-center ${size === 'sm' ? 'gap-1.5' : 'gap-2.5'}`}
+      aria-label="Autonominhos"
+    >
+      <AutonominhosSymbol size={size === 'sm' ? 36 : 40} />
+      <span
+        className={`font-display font-extrabold tracking-tight text-ink ${WORDMARK_SIZES[size]}`}
+      >
         autonom<span className="text-accent">inhos</span>
       </span>
     </div>
