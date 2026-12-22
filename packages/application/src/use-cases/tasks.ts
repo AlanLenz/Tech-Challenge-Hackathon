@@ -1,8 +1,10 @@
 import {
   applyTemplateUpdateToFuturePendingInstances,
   calculateChildBalance,
+  type DayPeriod,
   EntityNotFoundError,
   type HelpRequestTag,
+  InvalidStateTransitionError,
   materializeTasksForDate,
   type PointLedgerEntry,
   type Redemption,
@@ -49,6 +51,10 @@ export async function updateTaskTemplate(
     nowIso: string;
   },
 ): Promise<{ template: TaskTemplate; updatedFutureInstances: TaskInstance[] }> {
+  if (params.template.points < 0) {
+    throw new ValidationError('Task points cannot be negative.');
+  }
+
   return tx.runInTransaction(async (repos) => {
     await requireFamilyMember(repos, params.template.familyId, params.actorUid, ['GUARDIAN']);
 
@@ -125,6 +131,13 @@ export async function chooseTaskOption(
     if (chosen.choiceMode !== 'PICK_ONE_OF_THREE' || !chosen.choiceGroupId) {
       throw new ValidationError('Task does not belong to a PICK_ONE_OF_THREE choice block.');
     }
+    if (chosen.status !== 'PENDING') {
+      throw new InvalidStateTransitionError(
+        chosen.status,
+        'IN_PROGRESS',
+        'Only PENDING tasks can be selected from a choice block.',
+      );
+    }
 
     const dayTasks = await repos.tasks.listInstancesByChildAndDate(
       params.familyId,
@@ -160,7 +173,8 @@ export async function chooseTaskOption(
 }
 
 /**
- * Scenario A ("Eu escolho" — free ordering in shift): Reorders tasks within a child's day.
+ * Scenario A ("Eu escolho" — free ordering in shift): Reorders tasks within a child's day
+ * while preserving the relative order slots of tasks in other shifts.
  */
 export async function reorderShiftTasks(
   tx: TransactionRunner,
@@ -170,26 +184,63 @@ export async function reorderShiftTasks(
     childId: string;
     scheduledDate: string;
     orderedInstanceIds: readonly string[];
+    period?: DayPeriod;
     nowIso: string;
   },
 ): Promise<TaskInstance[]> {
+  if (new Set(params.orderedInstanceIds).size !== params.orderedInstanceIds.length) {
+    throw new ValidationError('orderedInstanceIds must not contain duplicates.');
+  }
+
   return tx.runInTransaction(async (repos) => {
     const member = await requireFamilyMember(repos, params.familyId, params.actorUid);
     if (member.role === 'CHILD' && member.childId && member.childId !== params.childId) {
       throw new UnauthorizedActorError('Cannot reorder tasks for another child.');
     }
 
-    const dayTasks = await repos.tasks.listInstancesByChildAndDate(
-      params.familyId,
-      params.childId,
-      params.scheduledDate,
-    );
+    const dayTasks = (
+      await repos.tasks.listInstancesByChildAndDate(
+        params.familyId,
+        params.childId,
+        params.scheduledDate,
+      )
+    ).sort((a, b) => a.orderIndex - b.orderIndex);
 
-    const orderMap = new Map(params.orderedInstanceIds.map((id, idx) => [id, idx]));
-    const updated = dayTasks.map((task) => {
-      const nextOrder = orderMap.get(task.id);
-      if (nextOrder === undefined) return task;
-      return { ...task, orderIndex: nextOrder, updatedAt: params.nowIso };
+    if (params.orderedInstanceIds.length === 0) {
+      return dayTasks;
+    }
+
+    const byId = new Map(dayTasks.map((task) => [task.id, task]));
+    for (const id of params.orderedInstanceIds) {
+      const task = byId.get(id);
+      if (!task) {
+        throw new EntityNotFoundError('TaskInstance', id);
+      }
+      if (params.period && task.period !== params.period) {
+        throw new ValidationError(`Task ${id} does not belong to period ${params.period}.`);
+      }
+    }
+
+    const targetIds = new Set(params.orderedInstanceIds);
+    const availableSlots = dayTasks
+      .map((task, idx) => ({ task, slot: idx }))
+      .filter(({ task }) => targetIds.has(task.id))
+      .map(({ slot }) => slot);
+
+    const nextOrderById = new Map<string, number>();
+    params.orderedInstanceIds.forEach((id, idx) => {
+      nextOrderById.set(id, availableSlots[idx]!);
+    });
+
+    const updated = dayTasks.map((task, idx) => {
+      const nextOrder = nextOrderById.get(task.id);
+      if (nextOrder !== undefined) {
+        return { ...task, orderIndex: nextOrder, updatedAt: params.nowIso };
+      }
+      if (task.orderIndex !== idx) {
+        return { ...task, orderIndex: idx, updatedAt: params.nowIso };
+      }
+      return task;
     });
 
     await repos.tasks.saveInstances(updated);
@@ -256,6 +307,79 @@ export async function pauseTask(
     });
     await repos.tasks.upsertInstance(result.task);
     return result.task;
+  });
+}
+
+export async function toggleTaskStep(
+  tx: TransactionRunner,
+  params: {
+    familyId: string;
+    actorUid: string;
+    instanceId: string;
+    stepId: string;
+    completed?: boolean;
+    nowIso: string;
+  },
+): Promise<TaskInstance> {
+  return tx.runInTransaction(async (repos) => {
+    const { member, task } = await getAuthorizedTask(
+      repos,
+      params.familyId,
+      params.actorUid,
+      params.instanceId,
+    );
+
+    const result = transitionTask(task, {
+      type: 'TOGGLE_STEP',
+      actorRole: member.role,
+      stepId: params.stepId,
+      ...(params.completed !== undefined ? { completed: params.completed } : {}),
+      nowIso: params.nowIso,
+    });
+    await repos.tasks.upsertInstance(result.task);
+    return result.task;
+  });
+}
+
+/**
+ * Expires past PENDING occurrences strictly before `beforeDateStr` without deducting points.
+ */
+export async function expirePendingTasks(
+  tx: TransactionRunner,
+  params: {
+    familyId: string;
+    actorUid: string;
+    beforeDateStr: string;
+    childId?: string;
+    nowIso: string;
+  },
+): Promise<TaskInstance[]> {
+  return tx.runInTransaction(async (repos) => {
+    await requireFamilyMember(repos, params.familyId, params.actorUid, ['GUARDIAN']);
+    const candidates = await repos.tasks.listInstancesByFamilyAndDateRange(
+      params.familyId,
+      '1970-01-01',
+      params.beforeDateStr,
+      params.childId,
+    );
+
+    const expired: TaskInstance[] = [];
+    for (const task of candidates) {
+      if (task.scheduledDate < params.beforeDateStr && task.status === 'PENDING') {
+        const result = transitionTask(task, {
+          type: 'EXPIRE',
+          actorRole: 'GUARDIAN',
+          nowIso: params.nowIso,
+        });
+        expired.push(result.task);
+      }
+    }
+
+    if (expired.length > 0) {
+      await repos.tasks.saveInstances(expired);
+    }
+
+    return expired;
   });
 }
 

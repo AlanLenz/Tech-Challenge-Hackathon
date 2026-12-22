@@ -4,7 +4,11 @@ import type {
   TaskInstance,
   TaskStatus,
 } from '../entities/task.js';
-import { InvalidStateTransitionError, UnauthorizedActorError } from '../errors.js';
+import {
+  EntityNotFoundError,
+  InvalidStateTransitionError,
+  UnauthorizedActorError,
+} from '../errors.js';
 
 export type TaskActorRole = 'GUARDIAN' | 'CHILD' | 'SYSTEM';
 
@@ -14,6 +18,13 @@ export type TaskTransitionCommand =
   | { type: 'EXPIRE'; actorRole: TaskActorRole; nowIso: string }
   | { type: 'PAUSE'; actorRole: TaskActorRole; nowIso: string }
   | { type: 'RESUME'; actorRole: TaskActorRole; nowIso: string }
+  | {
+      type: 'TOGGLE_STEP';
+      actorRole: TaskActorRole;
+      stepId: string;
+      completed?: boolean;
+      nowIso: string;
+    }
   | {
       type: 'REQUEST_HELP';
       actorRole: TaskActorRole;
@@ -167,6 +178,39 @@ export function transitionTask(
         task: {
           ...current,
           status: 'IN_PROGRESS',
+          updatedAt: command.nowIso,
+        },
+        shouldCreditPoints: false,
+        shouldReversePoints: false,
+        shouldUpdateSkill: false,
+      };
+    }
+
+    case 'TOGGLE_STEP': {
+      assertActor(command.actorRole, ['CHILD', 'GUARDIAN'], 'TOGGLE_STEP');
+      if (current.status !== 'IN_PROGRESS') {
+        throw new InvalidStateTransitionError(
+          current.status,
+          'IN_PROGRESS',
+          'Task steps can only be updated while task is IN_PROGRESS.',
+        );
+      }
+      const stepExists = current.steps.some((step) => step.id === command.stepId);
+      if (!stepExists) {
+        throw new EntityNotFoundError('TaskStep', command.stepId);
+      }
+      const nextSteps = current.steps.map((step) =>
+        step.id === command.stepId
+          ? {
+              ...step,
+              completed: command.completed ?? !step.completed,
+            }
+          : step,
+      );
+      return {
+        task: {
+          ...current,
+          steps: nextSteps,
           updatedAt: command.nowIso,
         },
         shouldCreditPoints: false,

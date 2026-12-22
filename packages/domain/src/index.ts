@@ -9,5 +9,6 @@ export * from './state-machine/task-state-machine.js';
 export * from './services/recurrence.js';
 export * from './services/skills-engine.js';
 export * from './services/ledger-calculator.js';
+export * from './services/task-timer.js';
 export * from './repositories/ports.js';
 export * from './repositories/in-memory.js';
