@@ -14,7 +14,7 @@ import type {
   TaskInstance,
 } from '@parenting-tools/domain';
 import { useAccessibility } from '@/accessibility/AccessibilityProvider';
-import type { DemoProfile } from '@/demo/demo-family';
+import type { ActiveProfile } from '@/demo/demo-family';
 import { HelpRequestModal } from './HelpRequestModal';
 import {
   formatLongDate,
@@ -129,7 +129,7 @@ function FeaturedTaskCard({
   );
 }
 
-export function ChildDay({ store, profile }: { store: InMemoryStore; profile: DemoProfile }) {
+export function ChildDay({ store, profile }: { store: InMemoryStore; profile: ActiveProfile }) {
   const { preferences } = useAccessibility();
   const { data, feedback, run } = useFamilyBoard(store, profile);
   const [selectedId, setSelectedId] = useState<string | null>(null);

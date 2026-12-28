@@ -1,15 +1,8 @@
-import type { MemberRole } from '@parenting-tools/domain';
-
 export type RootStackParamList = {
+  GuardianLogin: undefined;
   ProfileSelector: undefined;
   ChildHome: {
     childId: string;
-    childName: string;
-    role: Extract<MemberRole, 'CHILD'>;
   };
-  GuardianQuick: {
-    guardianId: string;
-    guardianName: string;
-    role: Extract<MemberRole, 'GUARDIAN'>;
-  };
+  GuardianQuick: undefined;
 };
