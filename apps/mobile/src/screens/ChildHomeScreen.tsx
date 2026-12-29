@@ -7,11 +7,13 @@ import {
   pauseTask,
   requestTaskHelp,
   startOrResumeTask,
+  toggleTaskStep,
 } from '@parenting-tools/application';
 import { RADII, SPACING } from '@parenting-tools/design-tokens';
 import type { HelpRequestTag, SchoolEvent, TaskInstance } from '@parenting-tools/domain';
 import { useMobileAccessibility } from '../accessibility/AccessibilityProvider';
 import { AccessibilityModal } from '../components/ui/AccessibilityModal';
+import { GuidedTaskModal } from '../components/guided-task/GuidedTaskModal';
 import { PinGateModal } from '../components/ui/PinGateModal';
 import { StatusBadge } from '../components/ui/StatusBadge';
 import { SurfaceCard } from '../components/ui/SurfaceCard';
@@ -71,6 +73,8 @@ export function ChildHomeScreen({ route, navigation }: Props) {
   const [helpTask, setHelpTask] = useState<TaskInstance | null>(null);
   const [prefsOpen, setPrefsOpen] = useState(false);
   const [pinOpen, setPinOpen] = useState(false);
+  const [guidedOpen, setGuidedOpen] = useState(false);
+  const [focusMode, setFocusMode] = useState(false);
 
   const todayStr = useMemo(() => toMobileDateStr(new Date()), []);
 
@@ -133,6 +137,24 @@ export function ChildHomeScreen({ route, navigation }: Props) {
         }),
       'Pedido enviado! Seu responsável foi avisado e você não perde pontos.',
     );
+  };
+
+  const handleToggleStep = async (task: TaskInstance, stepId: string, completed: boolean) => {
+    if (!store) return;
+    await toggleTaskStep(store, {
+      familyId,
+      actorUid,
+      instanceId: task.id,
+      stepId,
+      completed,
+      nowIso: new Date().toISOString(),
+    });
+    await loadData();
+  };
+
+  const closeGuided = () => {
+    setGuidedOpen(false);
+    setFocusMode(false);
   };
 
   const featured = model.featuredTask;
@@ -287,6 +309,33 @@ export function ChildHomeScreen({ route, navigation }: Props) {
                   )
                 }
               />
+            ) : null}
+
+            {featured.steps.length > 0 || featured.timerMinutes ? (
+              <>
+                <TactileButton
+                  label="Tarefa Guiada"
+                  iconSymbol="▦"
+                  variant="secondary"
+                  size="child"
+                  onPress={() => {
+                    setFocusMode(false);
+                    setGuidedOpen(true);
+                  }}
+                />
+                {featured.status === 'IN_PROGRESS' ? (
+                  <TactileButton
+                    label="Modo Foco"
+                    iconSymbol="◎"
+                    variant="primary"
+                    size="child"
+                    onPress={() => {
+                      setFocusMode(true);
+                      setGuidedOpen(true);
+                    }}
+                  />
+                ) : null}
+              </>
             ) : null}
 
             {featured.status === 'IN_PROGRESS' ? (
@@ -548,6 +597,63 @@ export function ChildHomeScreen({ route, navigation }: Props) {
       />
 
       <AccessibilityModal visible={prefsOpen} onClose={() => setPrefsOpen(false)} />
+
+      <GuidedTaskModal
+        task={featured}
+        visible={guidedOpen}
+        focusMode={focusMode}
+        onClose={closeGuided}
+        onStartOrResume={() => {
+          if (!featured) return;
+          void runTaskAction(
+            featured,
+            (nowIso) =>
+              startOrResumeTask(store!, {
+                familyId,
+                actorUid,
+                instanceId: featured.id,
+                nowIso,
+              }),
+            featured.status === 'PAUSED'
+              ? 'Continuando a tarefa.'
+              : 'Bora lá! A tarefa está em andamento.',
+          );
+        }}
+        onPause={() => {
+          if (!featured) return;
+          void runTaskAction(
+            featured,
+            (nowIso) =>
+              pauseTask(store!, {
+                familyId,
+                actorUid,
+                instanceId: featured.id,
+                nowIso,
+              }),
+            'Pausada. Você pode retomar quando quiser.',
+          );
+        }}
+        onComplete={() => {
+          if (!featured) return;
+          void runTaskAction(
+            featured,
+            (nowIso) =>
+              completeTask(store!, {
+                familyId,
+                actorUid,
+                instanceId: featured.id,
+                nowIso,
+              }),
+            featured.confirmationLevel === 'AUTO'
+              ? `Feito! Você ganhou ${featured.points} pontos.`
+              : 'Enviado! Seu responsável vai confirmar.',
+          ).then(() => closeGuided());
+        }}
+        onToggleStep={(stepId, completed) => {
+          if (!featured) return;
+          void handleToggleStep(featured, stepId, completed);
+        }}
+      />
     </ScrollView>
   );
 }

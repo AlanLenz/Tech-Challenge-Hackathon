@@ -100,6 +100,7 @@ const MOBILE_SEED_TASKS: readonly {
   confirmation: ConfirmationLevel;
   points: number;
   timerMinutes?: number;
+  steps?: readonly { id: string; title: string; order: number }[];
 }[] = [
   {
     id: 'lucas-escovar',
@@ -112,6 +113,11 @@ const MOBILE_SEED_TASKS: readonly {
     confirmation: 'AUTO',
     points: 10,
     timerMinutes: 5,
+    steps: [
+      { id: 'pegar-escova', title: 'Pegar escova e creme', order: 1 },
+      { id: 'escovar-dentes', title: 'Escovar todos os dentes', order: 2 },
+      { id: 'enxaguar', title: 'Enxaguar e guardar', order: 3 },
+    ],
   },
   {
     id: 'lucas-plantas',
@@ -124,6 +130,11 @@ const MOBILE_SEED_TASKS: readonly {
     confirmation: 'GUARDIAN_REQUIRED',
     points: 20,
     timerMinutes: 10,
+    steps: [
+      { id: 'buscar-regador', title: 'Buscar o regador', order: 1 },
+      { id: 'regar', title: 'Regar as plantas', order: 2 },
+      { id: 'guardar', title: 'Guardar o regador', order: 3 },
+    ],
   },
   {
     id: 'lucas-brinquedos',
@@ -136,6 +147,11 @@ const MOBILE_SEED_TASKS: readonly {
     confirmation: 'GUARDIAN_REQUIRED',
     points: 15,
     timerMinutes: 10,
+    steps: [
+      { id: 'juntar-brinquedos', title: 'Juntar os brinquedos', order: 1 },
+      { id: 'separar-caixas', title: 'Separar por caixa', order: 2 },
+      { id: 'guardar', title: 'Colocar tudo no lugar', order: 3 },
+    ],
   },
   {
     id: 'marina-cama',
@@ -147,6 +163,11 @@ const MOBILE_SEED_TASKS: readonly {
     category: 'ORGANIZATION',
     confirmation: 'AUTO',
     points: 10,
+    steps: [
+      { id: 'roupa-cama', title: 'Esticar a roupa da cama', order: 1 },
+      { id: 'travesseiro', title: 'Ajustar travesseiro', order: 2 },
+      { id: 'itens-cama', title: 'Deixar os itens no lugar', order: 3 },
+    ],
   },
   {
     id: 'marina-matematica',
@@ -159,6 +180,11 @@ const MOBILE_SEED_TASKS: readonly {
     confirmation: 'GUARDIAN_REQUIRED',
     points: 25,
     timerMinutes: 30,
+    steps: [
+      { id: 'abrir-caderno', title: 'Abrir caderno e livro', order: 1 },
+      { id: 'fazer-exercicios', title: 'Fazer os exercícios', order: 2 },
+      { id: 'conferir', title: 'Conferir as respostas', order: 3 },
+    ],
   },
   {
     id: 'marina-mochila',
@@ -171,6 +197,11 @@ const MOBILE_SEED_TASKS: readonly {
     confirmation: 'GUARDIAN_REQUIRED',
     points: 20,
     timerMinutes: 10,
+    steps: [
+      { id: 'tirar-cadeira', title: 'Verificar o que precisa na mochila', order: 1 },
+      { id: 'separar-materiais', title: 'Separar caderno e materiais', order: 2 },
+      { id: 'fechar-mochila', title: 'Organizar e fechar a mochila', order: 3 },
+    ],
   },
 ];
 
@@ -265,7 +296,7 @@ export async function createMobileDemoStore(now = new Date()): Promise<InMemoryS
       title: task.title,
       icon: task.icon,
       skillCategory: task.category,
-      steps: [],
+      steps: (task.steps ?? []).map((step) => ({ ...step, completed: false })),
       recurrence: { frequency: 'DAILY', startDate: todayStr },
       period: task.period,
       scheduledTime: task.scheduledTime,
