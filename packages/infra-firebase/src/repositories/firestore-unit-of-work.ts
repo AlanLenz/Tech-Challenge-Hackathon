@@ -84,6 +84,10 @@ function createScopedRepositories(db: Firestore, tx?: Transaction): UnitOfWorkRe
     },
     getFamily: async (familyId) => getOne(familyDocRef(db, familyId)),
     getMember: async (familyId, uid) => getOne(doc(membersCollection(db, familyId), uid)),
+    listMembers: async (familyId) => {
+      const snap = await getDocs(membersCollection(db, familyId));
+      return snap.docs.map((d) => d.data());
+    },
     upsertMember: async (member) =>
       setOne(doc(membersCollection(db, member.familyId), member.uid), member),
     createInvite: async (invite) =>
@@ -98,6 +102,10 @@ function createScopedRepositories(db: Firestore, tx?: Transaction): UnitOfWorkRe
       );
       const first = snap.docs[0];
       return first ? first.data() : null;
+    },
+    listInvites: async (familyId) => {
+      const snap = await getDocs(invitesCollection(db, familyId));
+      return snap.docs.map((d) => d.data()).sort((a, b) => b.createdAt.localeCompare(a.createdAt));
     },
     updateInvite: async (invite: FamilyInvite) =>
       setOne(doc(invitesCollection(db, invite.familyId), invite.id), invite),

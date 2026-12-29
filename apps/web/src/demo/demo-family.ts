@@ -28,6 +28,15 @@ export const DEMO_PROFILES = [
 
 export type DemoProfile = (typeof DEMO_PROFILES)[number];
 
+export interface ActiveProfile {
+  id: string;
+  uid: string;
+  name: string;
+  label: string;
+  childId: string | null;
+  familyId?: string;
+}
+
 export function profileNameByUid(uid: string): string {
   return DEMO_PROFILES.find((profile) => profile.uid === uid)?.name ?? 'Alguém da família';
 }

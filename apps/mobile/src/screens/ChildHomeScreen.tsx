@@ -1,31 +1,144 @@
-import { Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
+import { useCallback, useEffect, useMemo, useState } from 'react';
+import { Modal, ScrollView, StyleSheet, Text, View } from 'react-native';
 import type { NativeStackScreenProps } from '@react-navigation/native-stack';
 import {
-  CHILD_TOUCH_TARGET_DP,
-  FAMILIA_SILVA_PERSONAS,
-  FONT_FAMILIES,
-  RADII,
-  SPACING,
-  resolveColorPalette,
-} from '@parenting-tools/design-tokens';
+  completeTask,
+  getWeeklyOrDailyTimeline,
+  pauseTask,
+  requestTaskHelp,
+  startOrResumeTask,
+} from '@parenting-tools/application';
+import { RADII, SPACING } from '@parenting-tools/design-tokens';
+import type { HelpRequestTag, SchoolEvent, TaskInstance } from '@parenting-tools/domain';
+import { useMobileAccessibility } from '../accessibility/AccessibilityProvider';
+import { AccessibilityModal } from '../components/ui/AccessibilityModal';
+import { PinGateModal } from '../components/ui/PinGateModal';
+import { StatusBadge } from '../components/ui/StatusBadge';
+import { SurfaceCard } from '../components/ui/SurfaceCard';
+import { TactileButton } from '../components/ui/TactileButton';
 import type { RootStackParamList } from '../navigation/types';
+import { toMobileDateStr } from '../session/mobile-family-store';
+import { useMobileSession } from '../session/MobileSessionContext';
+import { buildMeuDiaModel, isTaskOpen, PERIOD_LABELS } from './meu-dia-model';
 
 type Props = NativeStackScreenProps<RootStackParamList, 'ChildHome'>;
 
-export function ChildHomeScreen({ route, navigation }: Props) {
-  const { childId, childName } = route.params;
-  const persona = FAMILIA_SILVA_PERSONAS.find((p) => p.id === childId);
-  const prefs = persona?.accessibilityPrefs;
+const TASK_EMOJI: Record<string, string> = {
+  toothbrush: '🪥',
+  sprout: '🌱',
+  blocks: '🧱',
+  bed: '🛏',
+  book: '📚',
+  backpack: '🎒',
+  star: '⭐',
+};
 
-  const palette = resolveColorPalette(prefs?.theme ?? 'light', prefs?.highContrast ?? false);
-  const useDyslexia = prefs?.dyslexiaFont ?? false;
-  const displayFont = useDyslexia
-    ? FONT_FAMILIES.mobile.dyslexiaBold
-    : FONT_FAMILIES.mobile.displayExtraBold;
-  const bodyFont = useDyslexia ? FONT_FAMILIES.mobile.dyslexia : FONT_FAMILIES.mobile.standard;
-  const boldFont = useDyslexia
-    ? FONT_FAMILIES.mobile.dyslexiaBold
-    : FONT_FAMILIES.mobile.standardBold;
+const HELP_OPTIONS: readonly { tag: HelpRequestTag; label: string; symbol: string }[] = [
+  { tag: 'DID_NOT_UNDERSTAND', label: 'Não entendi', symbol: '🤔' },
+  { tag: 'NEED_MATERIAL', label: 'Falta material', symbol: '📦' },
+  { tag: 'TOO_TIRED', label: 'Estou com cansaço', symbol: '😮‍💨' },
+  { tag: 'OTHER', label: 'Outra coisa', symbol: '💬' },
+];
+
+const SCHOOL_EVENT_LABEL: Record<SchoolEvent['type'], string> = {
+  EXAM: 'Prova',
+  ASSIGNMENT: 'Entrega',
+  EVENT: 'Evento',
+};
+
+function greetingByHour(): string {
+  const hour = new Date().getHours();
+  if (hour < 12) return 'Bom dia';
+  if (hour < 18) return 'Boa tarde';
+  return 'Boa noite';
+}
+
+export function ChildHomeScreen({ route, navigation }: Props) {
+  const { childId } = route.params;
+  const { preferences, theme } = useMobileAccessibility();
+  const { palette } = theme;
+  const { store, familyId, childrenList, clearActiveChild, unlockGuardianWithPin } =
+    useMobileSession();
+
+  const child = childrenList.find((item) => item.id === childId);
+  const actorUid = child?.authUid ?? `${childId}-uid`;
+  const firstName = child?.name.split(' ')[0] ?? 'Você';
+
+  const [tasks, setTasks] = useState<TaskInstance[]>([]);
+  const [schoolEvents, setSchoolEvents] = useState<SchoolEvent[]>([]);
+  const [selectedTaskId, setSelectedTaskId] = useState<string | null>(null);
+  const [feedback, setFeedback] = useState<string | null>(null);
+  const [helpTask, setHelpTask] = useState<TaskInstance | null>(null);
+  const [prefsOpen, setPrefsOpen] = useState(false);
+  const [pinOpen, setPinOpen] = useState(false);
+
+  const todayStr = useMemo(() => toMobileDateStr(new Date()), []);
+
+  const loadData = useCallback(async () => {
+    if (!store) return;
+    const endDate = new Date();
+    endDate.setDate(endDate.getDate() + 6);
+    const timeline = await getWeeklyOrDailyTimeline(store, {
+      familyId,
+      actorUid,
+      startDate: todayStr,
+      endDate: toMobileDateStr(endDate),
+      childId,
+    });
+    setTasks(timeline.tasks.filter((task) => task.scheduledDate === todayStr));
+    setSchoolEvents(timeline.schoolEvents);
+  }, [store, familyId, actorUid, todayStr, childId]);
+
+  useEffect(() => {
+    void loadData();
+  }, [loadData]);
+
+  const model = useMemo(
+    () =>
+      buildMeuDiaModel({
+        tasks,
+        schoolEvents,
+        todayDateStr: todayStr,
+        selectedTaskId,
+        simpleMode: preferences.simpleMode,
+      }),
+    [tasks, schoolEvents, todayStr, selectedTaskId, preferences.simpleMode],
+  );
+
+  const runTaskAction = async (
+    task: TaskInstance,
+    action: (nowIso: string) => Promise<unknown>,
+    message: string,
+  ) => {
+    if (!store) return;
+    setSelectedTaskId(task.id);
+    await action(new Date().toISOString());
+    await loadData();
+    setFeedback(message);
+  };
+
+  const handleSendHelp = async (tag: HelpRequestTag) => {
+    if (!store || !helpTask) return;
+    const target = helpTask;
+    setHelpTask(null);
+    await runTaskAction(
+      target,
+      (nowIso) =>
+        requestTaskHelp(store, {
+          familyId,
+          actorUid,
+          instanceId: target.id,
+          tag,
+          nowIso,
+        }),
+      'Pedido enviado! Seu responsável foi avisado e você não perde pontos.',
+    );
+  };
+
+  const featured = model.featuredTask;
+  const featuredCanStart = featured?.status === 'PENDING';
+  const featuredCanResume =
+    featured !== null && ['PAUSED', 'HELP_REQUESTED', 'NEEDS_REVISION'].includes(featured.status);
 
   return (
     <ScrollView
@@ -33,79 +146,408 @@ export function ChildHomeScreen({ route, navigation }: Props) {
       contentContainerStyle={styles.container}
       contentInsetAdjustmentBehavior="automatic"
     >
-      <Text style={[styles.title, { color: palette.textPrimary, fontFamily: displayFont }]}>
-        Bom dia, {childName}!
-      </Text>
-      <Text style={[styles.subtitle, { color: palette.textSecondary, fontFamily: bodyFont }]}>
-        Área da Criança (Verde-broto) · Linha do tempo Meu Dia: Manhã, Tarde e Noite.
-      </Text>
-
-      <View style={styles.periodRow}>
-        <View style={[styles.periodChip, { backgroundColor: palette.periodMorning }]}>
-          <Text style={[styles.periodText, { color: palette.textPrimary, fontFamily: boldFont }]}>
-            Manhã
-          </Text>
-        </View>
-        <View style={[styles.periodChip, { backgroundColor: palette.periodAfternoon }]}>
-          <Text style={[styles.periodText, { color: palette.textPrimary, fontFamily: boldFont }]}>
-            Tarde
-          </Text>
-        </View>
-        <View style={[styles.periodChip, { backgroundColor: palette.periodNight }]}>
-          <Text
-            style={[styles.periodText, { color: palette.periodNightText, fontFamily: boldFont }]}
-          >
-            Noite
-          </Text>
+      <View style={styles.header}>
+        <Text
+          accessibilityRole="header"
+          style={{
+            color: palette.textPrimary,
+            fontFamily: theme.fonts.displayExtraBold,
+            fontSize: theme.typeScale.h1,
+            letterSpacing: theme.letterSpacing,
+          }}
+        >
+          {greetingByHour()}, {firstName}!
+        </Text>
+        <Text
+          style={{
+            color: palette.textSecondary,
+            fontFamily: theme.fonts.body,
+            fontSize: theme.scale(15),
+            letterSpacing: theme.letterSpacing,
+          }}
+        >
+          Meu Dia ·{' '}
+          {preferences.simpleMode
+            ? 'Modo Simples (uma atividade por vez)'
+            : `${model.completedCount} de ${model.totalTasks} feitas hoje`}
+        </Text>
+        <View style={styles.topActions}>
+          <TactileButton
+            label="Preferências"
+            iconSymbol="♿"
+            onPress={() => setPrefsOpen(true)}
+            style={styles.topBtn}
+          />
+          <TactileButton
+            label="Área dos Pais (PIN)"
+            iconSymbol="🔒"
+            variant="primary"
+            onPress={() => setPinOpen(true)}
+            style={styles.topBtn}
+          />
         </View>
       </View>
 
-      <View
-        style={[
-          styles.card,
-          {
-            backgroundColor: palette.surface,
-            borderColor: palette.border,
-            borderWidth: prefs?.highContrast ? 2 : 1,
-          },
-        ]}
-      >
-        <Text
+      {feedback ? (
+        <View
+          accessibilityRole="alert"
           style={[
-            styles.cardTitle,
-            { color: palette.textPrimary, fontFamily: FONT_FAMILIES.mobile.display },
+            styles.feedbackBox,
+            { backgroundColor: palette.accentSoft, borderColor: palette.accent },
           ]}
         >
-          Perfil de Acessibilidade Ativo
-        </Text>
-        <Text style={[styles.cardText, { color: palette.textSecondary, fontFamily: bodyFont }]}>
-          Modo: {prefs?.simpleMode ? 'Simples (uma coisa por vez)' : 'Padrão'} · Escala:{' '}
-          {Math.round((prefs?.fontScale ?? 1) * 100)}% · Fonte:{' '}
-          {useDyslexia ? 'Lexend (Dislexia)' : 'Atkinson Hyperlegible Next'}
-        </Text>
-      </View>
+          <Text
+            style={{
+              color: palette.accentOnSoft,
+              fontFamily: theme.fonts.bodyBold,
+              fontSize: theme.scale(15),
+            }}
+          >
+            {feedback}
+          </Text>
+        </View>
+      ) : null}
 
-      <View
-        style={[
-          styles.helpPreview,
-          { backgroundColor: palette.helpSoft, borderColor: palette.help },
-        ]}
-      >
-        <Text style={[styles.helpText, { color: palette.help, fontFamily: boldFont }]}>
-          Preciso de ajuda (Lilás-ajuda · acolher sem alarmar)
-        </Text>
-      </View>
+      {featured ? (
+        <SurfaceCard highlighted>
+          <View style={styles.featuredTop}>
+            <View
+              style={[
+                styles.periodBadge,
+                {
+                  backgroundColor:
+                    featured.period === 'MORNING'
+                      ? palette.periodMorning
+                      : featured.period === 'AFTERNOON'
+                        ? palette.periodAfternoon
+                        : palette.periodNight,
+                },
+              ]}
+            >
+              <Text
+                style={{
+                  color:
+                    featured.period === 'NIGHT' ? palette.periodNightText : palette.textPrimary,
+                  fontFamily: theme.fonts.bodyBold,
+                  fontSize: theme.scale(14),
+                }}
+              >
+                {PERIOD_LABELS[featured.period].symbol} {PERIOD_LABELS[featured.period].label}
+              </Text>
+            </View>
+            <StatusBadge status={featured.status} />
+          </View>
 
-      <Pressable
-        accessibilityRole="button"
-        accessibilityLabel="Trocar de perfil"
-        onPress={() => navigation.goBack()}
-        style={[styles.backButton, { backgroundColor: palette.accent }]}
+          <View style={styles.featuredBody}>
+            <View style={[styles.bigIcon, { backgroundColor: palette.accentSoft }]}>
+              <Text style={styles.bigEmoji}>{TASK_EMOJI[featured.icon] ?? '🌱'}</Text>
+            </View>
+            <Text
+              accessibilityRole="header"
+              style={{
+                color: palette.textPrimary,
+                fontFamily: theme.fonts.displayExtraBold,
+                fontSize: theme.typeScale.childFeatured,
+                textAlign: 'center',
+                letterSpacing: theme.letterSpacing,
+              }}
+            >
+              {featured.title}
+            </Text>
+            <Text
+              style={{
+                color: palette.achievementText,
+                fontFamily: theme.fonts.bodyBold,
+                fontSize: theme.scale(16),
+              }}
+            >
+              ★ {featured.points} pontos
+              {featured.timerMinutes ? ` · ${featured.timerMinutes} min` : ''}
+            </Text>
+          </View>
+
+          <View style={styles.featuredActions}>
+            {featuredCanStart || featuredCanResume ? (
+              <TactileButton
+                label={featuredCanStart ? 'Começar' : 'Continuar'}
+                iconSymbol="▶"
+                variant="accent"
+                size="child"
+                onPress={() =>
+                  void runTaskAction(
+                    featured,
+                    (nowIso) =>
+                      startOrResumeTask(store!, {
+                        familyId,
+                        actorUid,
+                        instanceId: featured.id,
+                        nowIso,
+                      }),
+                    `Bora lá! "${featured.title}" está em andamento.`,
+                  )
+                }
+              />
+            ) : null}
+
+            {featured.status === 'IN_PROGRESS' ? (
+              <>
+                <TactileButton
+                  label="Terminei!"
+                  iconSymbol="✓"
+                  variant="accent"
+                  size="child"
+                  onPress={() =>
+                    void runTaskAction(
+                      featured,
+                      (nowIso) =>
+                        completeTask(store!, {
+                          familyId,
+                          actorUid,
+                          instanceId: featured.id,
+                          nowIso,
+                        }),
+                      featured.confirmationLevel === 'AUTO'
+                        ? `Feito! Você ganhou ${featured.points} pontos.`
+                        : 'Enviado! Seu responsável vai confirmar.',
+                    )
+                  }
+                />
+                <TactileButton
+                  label="Preciso de ajuda"
+                  iconSymbol="✋"
+                  variant="help"
+                  size="child"
+                  onPress={() => setHelpTask(featured)}
+                />
+                <TactileButton
+                  label="Pausar"
+                  iconSymbol="⏸"
+                  variant="secondary"
+                  size="child"
+                  onPress={() =>
+                    void runTaskAction(
+                      featured,
+                      (nowIso) =>
+                        pauseTask(store!, {
+                          familyId,
+                          actorUid,
+                          instanceId: featured.id,
+                          nowIso,
+                        }),
+                      'Pausada. Você pode retomar quando quiser.',
+                    )
+                  }
+                />
+              </>
+            ) : null}
+
+            {!isTaskOpen(featured) ? (
+              <Text
+                style={{
+                  color: palette.textSecondary,
+                  fontFamily: theme.fonts.body,
+                  fontSize: theme.scale(15),
+                  textAlign: 'center',
+                }}
+              >
+                {featured.status === 'AWAITING_CONFIRMATION'
+                  ? 'Agora é só esperar seu responsável confirmar.'
+                  : 'Esta atividade já está concluída!'}
+              </Text>
+            ) : null}
+          </View>
+        </SurfaceCard>
+      ) : (
+        <SurfaceCard title="Nada pendente hoje">
+          <Text style={{ color: palette.textSecondary, fontFamily: theme.fonts.body }}>
+            Aproveite o tempo livre!
+          </Text>
+        </SurfaceCard>
+      )}
+
+      {preferences.simpleMode && model.totalTasks > 1 ? (
+        <View style={styles.simpleNav}>
+          <TactileButton
+            label="Anterior"
+            size="child"
+            disabled={!model.canGoPrevious}
+            onPress={() => setSelectedTaskId(tasks[model.positionIndex - 1]?.id ?? null)}
+            style={styles.navBtn}
+          />
+          <Text
+            style={{
+              color: palette.textPrimary,
+              fontFamily: theme.fonts.bodyBold,
+              fontSize: theme.scale(16),
+            }}
+          >
+            {model.positionIndex + 1} / {model.totalTasks}
+          </Text>
+          <TactileButton
+            label="Próxima"
+            size="child"
+            disabled={!model.canGoNext}
+            onPress={() => setSelectedTaskId(tasks[model.positionIndex + 1]?.id ?? null)}
+            style={styles.navBtn}
+          />
+        </View>
+      ) : null}
+
+      {preferences.simpleMode && model.todaySchoolReminder ? (
+        <SurfaceCard title="Lembrete da escola">
+          <Text
+            style={{
+              color: palette.textPrimary,
+              fontFamily: theme.fonts.bodyBold,
+              fontSize: theme.scale(15),
+            }}
+          >
+            📚 {SCHOOL_EVENT_LABEL[model.todaySchoolReminder.type]}:{' '}
+            {model.todaySchoolReminder.title}
+          </Text>
+        </SurfaceCard>
+      ) : null}
+
+      {model.showFullTimeline
+        ? model.sections.map((section) => (
+            <SurfaceCard key={section.period} title={`${section.symbol} ${section.label}`}>
+              {section.tasks.length === 0 && section.schoolEvents.length === 0 ? (
+                <Text
+                  style={{
+                    color: palette.textSecondary,
+                    fontFamily: theme.fonts.body,
+                    fontSize: theme.scale(14),
+                  }}
+                >
+                  Nenhuma atividade neste turno.
+                </Text>
+              ) : (
+                <View style={styles.sectionItems}>
+                  {section.tasks.map((task) => (
+                    <View
+                      key={task.id}
+                      style={[
+                        styles.timelineRow,
+                        {
+                          backgroundColor: palette.background,
+                          borderColor: task.id === featured?.id ? palette.accent : palette.border,
+                        },
+                      ]}
+                    >
+                      <View style={styles.rowText}>
+                        <Text
+                          style={{
+                            color: palette.textPrimary,
+                            fontFamily: theme.fonts.bodyBold,
+                            fontSize: theme.scale(16),
+                          }}
+                        >
+                          {TASK_EMOJI[task.icon] ?? '🌱'} {task.title}
+                        </Text>
+                        <Text
+                          style={{
+                            color: palette.textSecondary,
+                            fontFamily: theme.fonts.body,
+                            fontSize: theme.scale(13),
+                          }}
+                        >
+                          {task.scheduledTime ? `${task.scheduledTime} · ` : ''}
+                          {task.points} pontos
+                        </Text>
+                        <StatusBadge status={task.status} />
+                      </View>
+                      {task.id !== featured?.id && isTaskOpen(task) ? (
+                        <TactileButton
+                          label="Fazer"
+                          accessibilityLabel={`Fazer agora: ${task.title}`}
+                          onPress={() => setSelectedTaskId(task.id)}
+                        />
+                      ) : null}
+                    </View>
+                  ))}
+
+                  {section.schoolEvents.map((event) => (
+                    <View
+                      key={event.id}
+                      style={[
+                        styles.eventRow,
+                        { backgroundColor: palette.primarySoft, borderColor: palette.primary },
+                      ]}
+                    >
+                      <Text
+                        style={{
+                          color: palette.primaryOnSoft,
+                          fontFamily: theme.fonts.bodyBold,
+                          fontSize: theme.scale(14),
+                        }}
+                      >
+                        📚 {SCHOOL_EVENT_LABEL[event.type]} · {event.title}
+                        {event.time ? ` (${event.time})` : ''}
+                      </Text>
+                    </View>
+                  ))}
+                </View>
+              )}
+            </SurfaceCard>
+          ))
+        : null}
+
+      <TactileButton
+        label="Voltar aos Perfis"
+        iconSymbol="←"
+        variant="secondary"
+        onPress={() => {
+          clearActiveChild();
+          navigation.navigate('ProfileSelector');
+        }}
+      />
+
+      <Modal
+        visible={helpTask !== null}
+        transparent
+        animationType={preferences.reducedMotion ? 'none' : 'fade'}
+        onRequestClose={() => setHelpTask(null)}
       >
-        <Text style={[styles.backButtonText, { color: palette.onAccent, fontFamily: boldFont }]}>
-          Trocar de Perfil (PIN na Sprint 3)
-        </Text>
-      </Pressable>
+        <View style={styles.modalBackdrop}>
+          <SurfaceCard title="Como podemos ajudar?">
+            <Text
+              style={{
+                color: palette.textSecondary,
+                fontFamily: theme.fonts.body,
+                fontSize: theme.scale(15),
+              }}
+            >
+              Pedir ajuda nunca tira pontos! Escolha uma opção:
+            </Text>
+            <View style={styles.helpOptions}>
+              {HELP_OPTIONS.map((option) => (
+                <TactileButton
+                  key={option.tag}
+                  label={option.label}
+                  iconSymbol={option.symbol}
+                  variant="help"
+                  size="child"
+                  onPress={() => void handleSendHelp(option.tag)}
+                />
+              ))}
+              <TactileButton label="Voltar" onPress={() => setHelpTask(null)} />
+            </View>
+          </SurfaceCard>
+        </View>
+      </Modal>
+
+      <PinGateModal
+        visible={pinOpen}
+        onVerify={unlockGuardianWithPin}
+        onCancel={() => setPinOpen(false)}
+        onSuccess={() => {
+          setPinOpen(false);
+          clearActiveChild();
+          navigation.navigate('GuardianQuick');
+        }}
+      />
+
+      <AccessibilityModal visible={prefsOpen} onClose={() => setPrefsOpen(false)} />
     </ScrollView>
   );
 }
@@ -115,57 +557,88 @@ const styles = StyleSheet.create({
     padding: SPACING.xl,
     gap: SPACING.lg,
   },
-  title: {
-    fontSize: 28,
-  },
-  subtitle: {
-    fontSize: 16,
-    lineHeight: 24,
-  },
-  periodRow: {
-    flexDirection: 'row',
+  header: {
     gap: SPACING.sm,
   },
-  periodChip: {
-    flex: 1,
-    paddingVertical: SPACING.md,
+  topActions: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    gap: SPACING.sm,
+  },
+  topBtn: {
+    flexGrow: 1,
+  },
+  feedbackBox: {
+    padding: SPACING.md,
     borderRadius: RADII.md,
+    borderWidth: 1,
+  },
+  featuredTop: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+    gap: SPACING.sm,
+  },
+  periodBadge: {
+    paddingHorizontal: SPACING.md,
+    paddingVertical: SPACING.xs + 2,
+    borderRadius: RADII.pill,
+  },
+  featuredBody: {
+    alignItems: 'center',
+    gap: SPACING.sm,
+    paddingVertical: SPACING.sm,
+  },
+  bigIcon: {
+    width: 96,
+    height: 96,
+    borderRadius: RADII.pill,
+    justifyContent: 'center',
     alignItems: 'center',
   },
-  periodText: {
-    fontSize: 14,
+  bigEmoji: {
+    fontSize: 48,
   },
-  card: {
-    padding: SPACING.lg,
-    borderRadius: RADII.lg,
+  featuredActions: {
+    gap: SPACING.sm,
+  },
+  simpleNav: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: SPACING.sm,
+  },
+  navBtn: {
+    flex: 1,
+  },
+  sectionItems: {
+    gap: SPACING.sm,
+  },
+  timelineRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: SPACING.sm,
+    padding: SPACING.md,
+    borderRadius: RADII.md,
+    borderWidth: 1,
+  },
+  rowText: {
+    flex: 1,
     gap: SPACING.xs,
   },
-  cardTitle: {
-    fontSize: 18,
+  eventRow: {
+    padding: SPACING.md,
+    borderRadius: RADII.md,
+    borderWidth: 1,
   },
-  cardText: {
-    fontSize: 14,
-    lineHeight: 20,
-  },
-  helpPreview: {
-    minHeight: 48,
-    borderRadius: RADII.pill,
-    borderWidth: 2,
+  modalBackdrop: {
+    flex: 1,
+    backgroundColor: 'rgba(0,0,0,0.5)',
     justifyContent: 'center',
-    alignItems: 'center',
-    paddingHorizontal: SPACING.lg,
+    padding: SPACING.lg,
   },
-  helpText: {
-    fontSize: 15,
-  },
-  backButton: {
-    minHeight: CHILD_TOUCH_TARGET_DP,
-    borderRadius: RADII.pill,
-    justifyContent: 'center',
-    alignItems: 'center',
-    paddingHorizontal: SPACING.xl,
-  },
-  backButtonText: {
-    fontSize: 16,
+  helpOptions: {
+    gap: SPACING.sm,
   },
 });

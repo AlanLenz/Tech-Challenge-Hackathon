@@ -2,9 +2,16 @@
 
 import { useRef, useState } from 'react';
 import { confirmTask } from '@parenting-tools/application';
-import type { InMemoryStore, SchoolEvent, TaskInstance, TaskStatus } from '@parenting-tools/domain';
+import type {
+  ChildProfile,
+  FamilyMember,
+  InMemoryStore,
+  SchoolEvent,
+  TaskInstance,
+  TaskStatus,
+} from '@parenting-tools/domain';
 import { useAccessibility } from '@/accessibility/AccessibilityProvider';
-import { childName, profileNameByUid, type DemoProfile } from '@/demo/demo-family';
+import { childName, DEMO_PROFILES, type ActiveProfile } from '@/demo/demo-family';
 import {
   formatLongDate,
   formatTime,
@@ -71,13 +78,27 @@ function StatCard({
   );
 }
 
+function firstName(fullName: string): string {
+  return fullName.trim().split(/\s+/)[0] || fullName;
+}
+
+function formatChildrenList(names: readonly string[]): string {
+  if (names.length === 0) return 'sua família';
+  if (names.length === 1) return names[0]!;
+  return `${names.slice(0, -1).join(', ')} e ${names.at(-1)}`;
+}
+
 /** Figma "08 · Aplicações / Web · Área dos pais". */
 export function GuardianDashboard({
   store,
   profile,
+  childrenProfiles,
+  members,
 }: {
   store: InMemoryStore;
-  profile: DemoProfile;
+  profile: ActiveProfile;
+  childrenProfiles?: readonly ChildProfile[];
+  members?: readonly FamilyMember[];
 }) {
   const { preferences } = useAccessibility();
   const { data, feedback, run } = useFamilyBoard(store, profile);
@@ -87,6 +108,34 @@ export function GuardianDashboard({
   if (!data) {
     return <p className="text-ink-muted">Carregando o painel…</p>;
   }
+
+  const childFilters =
+    childrenProfiles && childrenProfiles.length > 0
+      ? [
+          { id: null as string | null, label: 'Todos' },
+          ...childrenProfiles.map((child) => ({
+            id: child.id as string | null,
+            label: firstName(child.name),
+          })),
+        ]
+      : CHILD_FILTERS;
+
+  const resolveChildName = (id: string) => {
+    const found = childrenProfiles?.find((child) => child.id === id);
+    return found ? firstName(found.name) : childName(id);
+  };
+
+  const resolveActorName = (uid: string) => {
+    const demo = DEMO_PROFILES.find((item) => item.uid === uid);
+    if (demo) return demo.name;
+    const member = members?.find((item) => item.uid === uid);
+    return member?.displayName ?? 'Alguém da família';
+  };
+
+  const trackedChildrenNames =
+    childrenProfiles && childrenProfiles.length > 0
+      ? childrenProfiles.map((child) => firstName(child.name))
+      : ['Lucas', 'Marina'];
 
   const visible = (item: { childId: string }) => !childFilter || item.childId === childFilter;
   const tasks = data.tasks.filter(visible);
@@ -106,7 +155,7 @@ export function GuardianDashboard({
         return updated.length === 1 && first
           ? {
               tone: 'success',
-              message: `Aprovado! ${childName(first.childId)} ganhou ${first.points} pontos.`,
+              message: `Aprovado! ${resolveChildName(first.childId)} ganhou ${first.points} pontos.`,
             }
           : { tone: 'success', message: `${updated.length} tarefas aprovadas.` };
       },
@@ -142,7 +191,7 @@ export function GuardianDashboard({
               <div className="min-w-0 flex-1">
                 <p className="font-semibold leading-5 text-ink">{task.title}</p>
                 <p className="text-sm text-ink-muted">
-                  {childName(task.childId)} · hoje {formatTime(task.completedAt)} ·{' '}
+                  {resolveChildName(task.childId)} · hoje {formatTime(task.completedAt)} ·{' '}
                   {pluralize(task.points, 'ponto', 'pontos')}
                 </p>
               </div>
@@ -160,7 +209,7 @@ export function GuardianDashboard({
           <p key={task.id} className="flex gap-2 rounded-[12px] bg-help-soft p-3 text-ink">
             <Icon name="help" className="mt-0.5 h-[1.5em] w-[1.5em] text-help-ink" />
             <span>
-              {childName(task.childId)} pediu ajuda em “{task.title}”
+              {resolveChildName(task.childId)} pediu ajuda em “{task.title}”
               {request
                 ? ` às ${formatTime(request.requestedAt)} (${request.message ?? HELP_TAG_LABELS[request.tag]})`
                 : ''}
@@ -180,15 +229,15 @@ export function GuardianDashboard({
             Painel da família
           </h1>
           <p className="text-ink-muted">
-            {formatLongDate(new Date())} · você acompanha Lucas e Marina
+            {formatLongDate(new Date())} · você acompanha {formatChildrenList(trackedChildrenNames)}
           </p>
         </div>
         <div role="group" aria-label="Filtrar por criança" className="flex flex-wrap gap-2">
-          {CHILD_FILTERS.map((filter) => {
+          {childFilters.map((filter) => {
             const pressed = childFilter === filter.id;
             return (
               <Button
-                key={filter.label}
+                key={`${filter.id ?? 'all'}-${filter.label}`}
                 variant={pressed ? 'primary' : 'secondary'}
                 icon={pressed ? 'check' : undefined}
                 aria-pressed={pressed}
@@ -230,21 +279,25 @@ export function GuardianDashboard({
             <div className="space-y-4">
               {queueCard}
               <Card title="Todas as atividades de hoje">
-                <ul className="space-y-3">
-                  {tasks.map((task) => (
-                    <li key={task.id} className="flex flex-wrap items-center gap-4">
-                      <TaskIconBox task={task} />
-                      <div className="min-w-0 flex-1">
-                        <p className="font-semibold leading-5 text-ink">{task.title}</p>
-                        <p className="text-sm text-ink-muted">
-                          {childName(task.childId)} · {PERIODS[task.period].label} ·{' '}
-                          {pluralize(task.points, 'ponto', 'pontos')}
-                        </p>
-                      </div>
-                      <StatusBadge status={task.status} />
-                    </li>
-                  ))}
-                </ul>
+                {tasks.length === 0 ? (
+                  <p className="text-ink-muted">Nenhuma atividade cadastrada para hoje.</p>
+                ) : (
+                  <ul className="space-y-3">
+                    {tasks.map((task) => (
+                      <li key={task.id} className="flex flex-wrap items-center gap-4">
+                        <TaskIconBox task={task} />
+                        <div className="min-w-0 flex-1">
+                          <p className="font-semibold leading-5 text-ink">{task.title}</p>
+                          <p className="text-sm text-ink-muted">
+                            {resolveChildName(task.childId)} · {PERIODS[task.period].label} ·{' '}
+                            {pluralize(task.points, 'ponto', 'pontos')}
+                          </p>
+                        </div>
+                        <StatusBadge status={task.status} />
+                      </li>
+                    ))}
+                  </ul>
+                )}
               </Card>
             </div>
 
@@ -268,7 +321,7 @@ export function GuardianDashboard({
                           <p className="font-semibold leading-5 text-ink">{event.title}</p>
                           <p className="text-sm text-ink-muted">
                             <span className="sr-only">{fullDateFormat.format(date)} · </span>
-                            {EVENT_TYPES[event.type]} · {childName(event.childId)}
+                            {EVENT_TYPES[event.type]} · {resolveChildName(event.childId)}
                           </p>
                         </div>
                       </li>
@@ -287,7 +340,7 @@ export function GuardianDashboard({
                 <ul className="space-y-1 text-sm text-ink-muted">
                   {data.history.slice(0, 5).map((entry) => (
                     <li key={entry.id}>
-                      {profileNameByUid(entry.actorUid)} aprovou “
+                      {resolveActorName(entry.actorUid)} aprovou “
                       {titleById.get(entry.targetId) ?? 'uma tarefa'}” ·{' '}
                       {formatTime(entry.createdAt)}
                     </li>

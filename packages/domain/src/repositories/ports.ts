@@ -16,9 +16,11 @@ export interface FamilyRepository {
   createFamily(family: Family, ownerMember: FamilyMember): Promise<void>;
   getFamily(familyId: string): Promise<Family | null>;
   getMember(familyId: string, uid: string): Promise<FamilyMember | null>;
+  listMembers(familyId: string): Promise<FamilyMember[]>;
   upsertMember(member: FamilyMember): Promise<void>;
   createInvite(invite: FamilyInvite): Promise<void>;
   getInviteByCode(familyId: string, code: string): Promise<FamilyInvite | null>;
+  listInvites(familyId: string): Promise<FamilyInvite[]>;
   updateInvite(invite: FamilyInvite): Promise<void>;
   upsertChild(child: ChildProfile): Promise<void>;
   getChild(familyId: string, childId: string): Promise<ChildProfile | null>;

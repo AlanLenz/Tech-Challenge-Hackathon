@@ -1,32 +1,31 @@
 import { useState } from 'react';
 import { Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import type { NativeStackScreenProps } from '@react-navigation/native-stack';
-import {
-  CHILD_TOUCH_TARGET_DP,
-  FAMILIA_SILVA_PERSONAS,
-  FONT_FAMILIES,
-  MIN_TOUCH_TARGET_DP,
-  PRODUCT_IDENTITY,
-  RADII,
-  SPACING,
-  resolveColorPalette,
-} from '@parenting-tools/design-tokens';
+import { PRODUCT_IDENTITY, RADII, SPACING } from '@parenting-tools/design-tokens';
+import { useMobileAccessibility } from '../accessibility/AccessibilityProvider';
+import { AccessibilityModal } from '../components/ui/AccessibilityModal';
+import { PinGateModal } from '../components/ui/PinGateModal';
+import { TactileButton } from '../components/ui/TactileButton';
 import type { RootStackParamList } from '../navigation/types';
+import { useMobileSession } from '../session/MobileSessionContext';
 
 type Props = NativeStackScreenProps<RootStackParamList, 'ProfileSelector'>;
 
-export function ProfileSelectorScreen({ navigation }: Props) {
-  const [dyslexiaFont, setDyslexiaFont] = useState(false);
-  const [highContrast, setHighContrast] = useState(false);
+const AVATAR_SYMBOL: Record<string, string> = {
+  sprout: '🌱',
+  star: '⭐',
+  dino: '🦕',
+  planet: '🪐',
+};
 
-  const palette = resolveColorPalette('light', highContrast);
-  const displayFont = dyslexiaFont
-    ? FONT_FAMILIES.mobile.dyslexiaBold
-    : FONT_FAMILIES.mobile.displayExtraBold;
-  const bodyFont = dyslexiaFont ? FONT_FAMILIES.mobile.dyslexia : FONT_FAMILIES.mobile.standard;
-  const boldFont = dyslexiaFont
-    ? FONT_FAMILIES.mobile.dyslexiaBold
-    : FONT_FAMILIES.mobile.standardBold;
+export function ProfileSelectorScreen({ navigation }: Props) {
+  const { theme } = useMobileAccessibility();
+  const { palette } = theme;
+  const { childrenList, guardianSession, enterChildProfile, unlockGuardianWithPin } =
+    useMobileSession();
+
+  const [pinOpen, setPinOpen] = useState(false);
+  const [prefsOpen, setPrefsOpen] = useState(false);
 
   return (
     <ScrollView
@@ -35,148 +34,129 @@ export function ProfileSelectorScreen({ navigation }: Props) {
       contentInsetAdjustmentBehavior="automatic"
     >
       <View style={styles.header}>
-        <Text style={[styles.orgLabel, { color: palette.textSecondary, fontFamily: bodyFont }]}>
-          {PRODUCT_IDENTITY.organization}
+        <Text
+          style={{
+            color: palette.textSecondary,
+            fontFamily: theme.fonts.body,
+            fontSize: theme.scale(13),
+          }}
+        >
+          Família Silva · conectado por {guardianSession?.displayName ?? 'Responsável'}
         </Text>
-        <Text style={[styles.title, { color: palette.textPrimary, fontFamily: displayFont }]}>
+        <Text
+          accessibilityRole="header"
+          style={{
+            color: palette.textPrimary,
+            fontFamily: theme.fonts.displayExtraBold,
+            fontSize: theme.scale(32),
+          }}
+        >
           autonom<Text style={{ color: palette.accent }}>inhos</Text>
         </Text>
-        <Text style={[styles.tagline, { color: palette.textPrimary, fontFamily: boldFont }]}>
-          {PRODUCT_IDENTITY.tagline}
-        </Text>
-        <Text style={[styles.subtitle, { color: palette.textSecondary, fontFamily: bodyFont }]}>
-          Escolha seu perfil para acessar a rotina da família.
-        </Text>
-      </View>
-
-      <View style={styles.togglesRow}>
-        <Pressable
-          accessibilityRole="button"
-          accessibilityLabel="Alternar fonte para dislexia"
-          accessibilityState={{ selected: dyslexiaFont }}
-          onPress={() => setDyslexiaFont((prev) => !prev)}
-          style={[
-            styles.toggleButton,
-            {
-              backgroundColor: dyslexiaFont ? palette.primary : palette.surface,
-              borderColor: palette.border,
-            },
-          ]}
+        <Text
+          style={{
+            color: palette.textSecondary,
+            fontFamily: theme.fonts.body,
+            fontSize: theme.scale(16),
+            lineHeight: theme.scale(24),
+          }}
         >
-          <Text
-            style={[
-              styles.toggleText,
-              {
-                color: dyslexiaFont ? palette.onPrimary : palette.textPrimary,
-                fontFamily: boldFont,
-              },
-            ]}
-          >
-            Fonte: {dyslexiaFont ? 'Lexend (Dislexia)' : 'Atkinson Padrão'}
-          </Text>
-        </Pressable>
-
-        <Pressable
-          accessibilityRole="button"
-          accessibilityLabel="Alternar alto contraste"
-          accessibilityState={{ selected: highContrast }}
-          onPress={() => setHighContrast((prev) => !prev)}
-          style={[
-            styles.toggleButton,
-            {
-              backgroundColor: highContrast ? palette.accent : palette.surface,
-              borderColor: palette.border,
-            },
-          ]}
-        >
-          <Text
-            style={[
-              styles.toggleText,
-              {
-                color: highContrast ? palette.onAccent : palette.textPrimary,
-                fontFamily: boldFont,
-              },
-            ]}
-          >
-            Alto Contraste: {highContrast ? 'Ativo' : 'Padrão'}
-          </Text>
-        </Pressable>
+          {PRODUCT_IDENTITY.tagline} Escolha quem vai usar o aplicativo agora.
+        </Text>
       </View>
 
       <View style={styles.list}>
-        {FAMILIA_SILVA_PERSONAS.map((persona) => {
-          const isChild = persona.role === 'CHILD';
+        {childrenList.map((child) => {
+          const firstName = child.name.split(' ')[0] || child.name;
+          const symbol = AVATAR_SYMBOL[child.avatarIcon] ?? '🌟';
+          const prefs = child.accessibilityPrefs;
+
           return (
             <Pressable
-              key={persona.id}
+              key={child.id}
               accessibilityRole="button"
-              accessibilityLabel={`Entrar como ${persona.name}, perfil ${
-                isChild ? 'Criança' : 'Responsável'
-              }`}
+              accessibilityLabel={`Entrar como ${child.name}, ${child.age} anos`}
               onPress={() => {
-                if (isChild) {
-                  navigation.navigate('ChildHome', {
-                    childId: persona.id,
-                    childName: persona.name,
-                    role: 'CHILD',
-                  });
-                } else {
-                  navigation.navigate('GuardianQuick', {
-                    guardianId: persona.id,
-                    guardianName: persona.name,
-                    role: 'GUARDIAN',
-                  });
-                }
+                enterChildProfile(child.id);
+                navigation.navigate('ChildHome', { childId: child.id });
               }}
-              style={[
-                styles.profileCard,
+              style={({ pressed }) => [
+                styles.childCard,
                 {
-                  minHeight: isChild
-                    ? CHILD_TOUCH_TARGET_DP + SPACING.xl
-                    : MIN_TOUCH_TARGET_DP + SPACING.xl,
+                  minHeight: theme.childTouchTargetDp + SPACING.xl,
                   backgroundColor: palette.surface,
-                  borderColor: palette.border,
-                  borderWidth: highContrast ? 2 : 1,
+                  borderColor: palette.accent,
+                  borderWidth: theme.preferences.highContrast ? 2 : 1,
+                  opacity: pressed ? 0.88 : 1,
                 },
               ]}
             >
-              <View style={styles.cardHeader}>
-                <Text
-                  style={[
-                    styles.cardTitle,
-                    { color: palette.textPrimary, fontFamily: FONT_FAMILIES.mobile.display },
-                  ]}
-                >
-                  {persona.name}
-                </Text>
-                <View
-                  style={[
-                    styles.badge,
-                    { backgroundColor: isChild ? palette.accentSoft : palette.primarySoft },
-                  ]}
-                >
-                  <Text
-                    style={[
-                      styles.badgeText,
-                      {
-                        color: isChild ? palette.accent : palette.primary,
-                        fontFamily: boldFont,
-                      },
-                    ]}
-                  >
-                    {isChild ? `${persona.age} anos` : 'Responsável'}
-                  </Text>
-                </View>
+              <View style={[styles.avatarCircle, { backgroundColor: palette.accentSoft }]}>
+                <Text style={styles.avatarEmoji}>{symbol}</Text>
               </View>
-              <Text
-                style={[styles.cardSummary, { color: palette.textSecondary, fontFamily: bodyFont }]}
-              >
-                {persona.summary}
-              </Text>
+              <View style={styles.childInfo}>
+                <Text
+                  style={{
+                    color: palette.textPrimary,
+                    fontFamily: theme.fonts.display,
+                    fontSize: theme.scale(22),
+                  }}
+                >
+                  {firstName}
+                </Text>
+                <Text
+                  style={{
+                    color: palette.textSecondary,
+                    fontFamily: theme.fonts.body,
+                    fontSize: theme.scale(14),
+                  }}
+                >
+                  {child.age} anos · {prefs.simpleMode ? 'Modo Simples' : 'Modo Padrão'} ·{' '}
+                  {Math.round(prefs.fontScale * 100)}%{prefs.dyslexiaFont ? ' · Lexend' : ''}
+                </Text>
+              </View>
+              <View style={[styles.enterPill, { backgroundColor: palette.accentSoft }]}>
+                <Text
+                  style={{
+                    color: palette.accentOnSoft,
+                    fontFamily: theme.fonts.bodyBold,
+                    fontSize: theme.scale(14),
+                  }}
+                >
+                  Entrar →
+                </Text>
+              </View>
             </Pressable>
           );
         })}
       </View>
+
+      <View style={styles.footer}>
+        <TactileButton
+          label="Visão Rápida do Responsável (PIN)"
+          iconSymbol="🔒"
+          variant="primary"
+          onPress={() => setPinOpen(true)}
+        />
+        <TactileButton
+          label="Preferências de Acessibilidade"
+          iconSymbol="♿"
+          variant="secondary"
+          onPress={() => setPrefsOpen(true)}
+        />
+      </View>
+
+      <PinGateModal
+        visible={pinOpen}
+        onVerify={unlockGuardianWithPin}
+        onCancel={() => setPinOpen(false)}
+        onSuccess={() => {
+          setPinOpen(false);
+          navigation.navigate('GuardianQuick');
+        }}
+      />
+
+      <AccessibilityModal visible={prefsOpen} onClose={() => setPrefsOpen(false)} />
     </ScrollView>
   );
 }
@@ -189,61 +169,37 @@ const styles = StyleSheet.create({
   header: {
     gap: SPACING.xs,
   },
-  orgLabel: {
-    fontSize: 13,
-  },
-  title: {
-    fontSize: 32,
-  },
-  tagline: {
-    fontSize: 18,
-  },
-  subtitle: {
-    fontSize: 16,
-    lineHeight: 24,
-  },
-  togglesRow: {
-    flexDirection: 'row',
-    flexWrap: 'wrap',
-    gap: SPACING.sm,
-  },
-  toggleButton: {
-    minHeight: MIN_TOUCH_TARGET_DP,
-    paddingHorizontal: SPACING.lg,
-    justifyContent: 'center',
-    borderRadius: RADII.pill,
-    borderWidth: 1,
-  },
-  toggleText: {
-    fontSize: 14,
-  },
   list: {
     gap: SPACING.md,
   },
-  profileCard: {
+  childCard: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: SPACING.md,
     padding: SPACING.lg,
     borderRadius: RADII.lg,
+  },
+  avatarCircle: {
+    width: 56,
+    height: 56,
+    borderRadius: RADII.pill,
+    justifyContent: 'center',
+    alignItems: 'center',
+  },
+  avatarEmoji: {
+    fontSize: 28,
+  },
+  childInfo: {
+    flex: 1,
     gap: SPACING.xs,
   },
-  cardHeader: {
-    flexDirection: 'row',
-    justifyContent: 'space-between',
-    alignItems: 'center',
-    gap: SPACING.sm,
-  },
-  cardTitle: {
-    fontSize: 20,
-  },
-  badge: {
+  enterPill: {
     paddingHorizontal: SPACING.md,
-    paddingVertical: SPACING.xs,
+    paddingVertical: SPACING.sm,
     borderRadius: RADII.pill,
   },
-  badgeText: {
-    fontSize: 13,
-  },
-  cardSummary: {
-    fontSize: 14,
-    lineHeight: 20,
+  footer: {
+    gap: SPACING.sm,
+    paddingTop: SPACING.sm,
   },
 });

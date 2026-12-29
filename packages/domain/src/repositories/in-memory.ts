@@ -57,6 +57,10 @@ export class InMemoryStore implements UnitOfWorkRepositories, TransactionRunner 
       const m = this.membersMap.get(`${familyId}:${uid}`);
       return m ? clone(m) : null;
     },
+    listMembers: async (familyId) =>
+      Array.from(this.membersMap.values())
+        .filter((m) => m.familyId === familyId)
+        .map(clone),
     upsertMember: async (member) => {
       this.membersMap.set(`${member.familyId}:${member.uid}`, clone(member));
     },
@@ -64,11 +68,20 @@ export class InMemoryStore implements UnitOfWorkRepositories, TransactionRunner 
       this.invitesMap.set(`${invite.familyId}:${invite.id}`, clone(invite));
     },
     getInviteByCode: async (familyId, code) => {
+      let fallback: FamilyInvite | null = null;
       for (const inv of this.invitesMap.values()) {
-        if (inv.familyId === familyId && inv.code === code) return clone(inv);
+        if (inv.familyId === familyId && inv.code === code) {
+          if (inv.status === 'PENDING') return clone(inv);
+          fallback ??= clone(inv);
+        }
       }
-      return null;
+      return fallback;
     },
+    listInvites: async (familyId) =>
+      Array.from(this.invitesMap.values())
+        .filter((inv) => inv.familyId === familyId)
+        .sort((a, b) => b.createdAt.localeCompare(a.createdAt))
+        .map(clone),
     updateInvite: async (invite) => {
       this.invitesMap.set(`${invite.familyId}:${invite.id}`, clone(invite));
     },

@@ -9,7 +9,7 @@ import type {
   TaskInstance,
 } from '@parenting-tools/domain';
 import { useFeedbackSound } from '@/accessibility/useFeedbackSound';
-import { addDays, DEMO_FAMILY_ID, toLocalDate, type DemoProfile } from '@/demo/demo-family';
+import { addDays, DEMO_FAMILY_ID, toLocalDate, type ActiveProfile } from '@/demo/demo-family';
 import type { Feedback } from './ui/FeedbackMessage';
 
 export interface ActionParams {
@@ -29,30 +29,31 @@ interface BoardData {
  * Today's tasks and the next 7 days of school events, read through the application use cases
  * on the in-memory repositories, plus a runner for task actions that reports the outcome.
  */
-export function useFamilyBoard(store: InMemoryStore, profile: DemoProfile) {
+export function useFamilyBoard(store: InMemoryStore, profile: ActiveProfile) {
   const playSound = useFeedbackSound();
   const [data, setData] = useState<BoardData | null>(null);
   const [feedback, setFeedback] = useState<Feedback | null>(null);
+  const familyId = profile.familyId ?? DEMO_FAMILY_ID;
 
   const load = useCallback(async (): Promise<BoardData> => {
     const now = new Date();
     const today = toLocalDate(now);
     const [timeline, audit] = await Promise.all([
       getWeeklyOrDailyTimeline(store, {
-        familyId: DEMO_FAMILY_ID,
+        familyId,
         actorUid: profile.uid,
         startDate: today,
         endDate: toLocalDate(addDays(now, 6)),
         ...(profile.childId ? { childId: profile.childId } : {}),
       }),
-      store.auditLogs.listByFamily(DEMO_FAMILY_ID),
+      store.auditLogs.listByFamily(familyId),
     ]);
     return {
       tasks: timeline.tasks.filter((task) => task.scheduledDate === today),
       events: timeline.schoolEvents,
       history: audit.filter((entry) => entry.action === 'TASK_CONFIRMED').reverse(),
     };
-  }, [store, profile.uid, profile.childId]);
+  }, [store, familyId, profile.uid, profile.childId]);
 
   useEffect(() => {
     let cancelled = false;
@@ -74,7 +75,7 @@ export function useFamilyBoard(store: InMemoryStore, profile: DemoProfile) {
       try {
         const nowIso = new Date().toISOString();
         for (const instanceId of instanceIds) {
-          await action({ familyId: DEMO_FAMILY_ID, actorUid: profile.uid, instanceId, nowIso });
+          await action({ familyId, actorUid: profile.uid, instanceId, nowIso });
         }
         const next = await load();
         setData(next);
@@ -88,7 +89,7 @@ export function useFamilyBoard(store: InMemoryStore, profile: DemoProfile) {
         return null;
       }
     },
-    [load, profile.uid, playSound],
+    [load, familyId, profile.uid, playSound],
   );
 
   return { data, feedback, run };

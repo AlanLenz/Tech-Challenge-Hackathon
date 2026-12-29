@@ -1,9 +1,12 @@
 import { describe, expect, it } from 'vitest';
 import {
+  EntityNotFoundError,
   InMemoryStore,
   InsufficientBalanceError,
+  InvalidStateTransitionError,
   type TaskTemplate,
   UnauthorizedActorError,
+  ValidationError,
 } from '@parenting-tools/domain';
 import {
   acceptGuardianInvite,
@@ -12,15 +15,21 @@ import {
   confirmTask,
   confirmTasksBatch,
   createFamily,
+  expirePendingTasks,
   getChildProgressSummary,
   inviteGuardian,
   materializeDailyTasks,
+  pauseTask,
+  reorderShiftTasks,
   requestRedemption,
   requestTaskHelp,
+  requestTaskRevision,
   resolveRedemption,
   revertCompletedTask,
   startOrResumeTask,
+  toggleTaskStep,
   updateChildAccessibilityPrefs,
+  updateTaskTemplate,
   upsertChildProfile,
   upsertReward,
   upsertTaskTemplate,
@@ -89,7 +98,95 @@ async function setupFamiliaSilva() {
 }
 
 describe('Application Use Cases — Scenarios A through E', () => {
-  it('Scenario A: choice block 1-of-3 skips non-chosen siblings without penalty', async () => {
+  it('Scenario A: template update preserves past/in-progress instances and updates only future PENDING', async () => {
+    const store = await setupFamiliaSilva();
+    const baseTemplate: TaskTemplate = {
+      id: 'tpl-read',
+      familyId: 'fam-silva',
+      childId: 'lucas',
+      title: 'Leitura diária',
+      icon: 'book',
+      skillCategory: 'STUDIES',
+      steps: [{ id: 's1', title: 'Ler 10 páginas', order: 0 }],
+      recurrence: { frequency: 'DAILY', startDate: '2026-12-08' },
+      period: 'NIGHT',
+      scheduledTime: '19:00',
+      confirmationLevel: 'AUTO',
+      points: 10,
+      choiceMode: 'NONE',
+      active: true,
+      createdBy: 'ana-uid',
+      createdAt: '2026-12-08T08:30:00.000Z',
+      updatedAt: '2026-12-08T08:30:00.000Z',
+    };
+
+    await upsertTaskTemplate(store, 'ana-uid', baseTemplate);
+
+    await materializeDailyTasks(store, {
+      familyId: 'fam-silva',
+      childId: 'lucas',
+      dateStr: '2026-12-08',
+      nowIso: '2026-12-08T09:00:00.000Z',
+    });
+    await materializeDailyTasks(store, {
+      familyId: 'fam-silva',
+      childId: 'lucas',
+      dateStr: '2026-12-09',
+      nowIso: '2026-12-09T09:00:00.000Z',
+    });
+    await materializeDailyTasks(store, {
+      familyId: 'fam-silva',
+      childId: 'lucas',
+      dateStr: '2026-12-10',
+      nowIso: '2026-12-10T09:00:00.000Z',
+    });
+
+    // Day 1 completed, Day 2 started (IN_PROGRESS), Day 3 stays PENDING
+    await startOrResumeTask(store, {
+      familyId: 'fam-silva',
+      actorUid: 'lucas-uid',
+      instanceId: 'tpl-read_2026-12-08',
+      nowIso: '2026-12-08T19:00:00.000Z',
+    });
+    await completeTask(store, {
+      familyId: 'fam-silva',
+      actorUid: 'lucas-uid',
+      instanceId: 'tpl-read_2026-12-08',
+      nowIso: '2026-12-08T19:15:00.000Z',
+    });
+    await startOrResumeTask(store, {
+      familyId: 'fam-silva',
+      actorUid: 'lucas-uid',
+      instanceId: 'tpl-read_2026-12-09',
+      nowIso: '2026-12-09T19:00:00.000Z',
+    });
+
+    const editResult = await updateTaskTemplate(store, {
+      actorUid: 'ana-uid',
+      template: {
+        ...baseTemplate,
+        title: 'Leitura e resumo',
+        points: 25,
+        scheduledTime: '20:00',
+      },
+      fromDateStr: '2026-12-09',
+      nowIso: '2026-12-09T19:05:00.000Z',
+    });
+
+    expect(editResult.updatedFutureInstances.map((t) => t.id)).toEqual(['tpl-read_2026-12-10']);
+
+    const day1 = await store.tasks.getInstance('fam-silva', 'tpl-read_2026-12-08');
+    const day2 = await store.tasks.getInstance('fam-silva', 'tpl-read_2026-12-09');
+    const day3 = await store.tasks.getInstance('fam-silva', 'tpl-read_2026-12-10');
+    expect(day1?.title).toBe('Leitura diária');
+    expect(day1?.points).toBe(10);
+    expect(day2?.title).toBe('Leitura diária');
+    expect(day3?.title).toBe('Leitura e resumo');
+    expect(day3?.points).toBe(25);
+    expect(day3?.scheduledTime).toBe('20:00');
+  });
+
+  it('Scenario A: choice block 1-of-3 skips non-chosen siblings without penalty and rejects invalid selections', async () => {
     const store = await setupFamiliaSilva();
     const base: Omit<TaskTemplate, 'id' | 'title'> = {
       familyId: 'fam-silva',
@@ -120,6 +217,15 @@ describe('Application Use Cases — Scenarios A through E', () => {
       nowIso: '2026-12-08T09:05:00.000Z',
     });
 
+    await expect(
+      chooseTaskOption(store, {
+        familyId: 'fam-silva',
+        actorUid: 'ana-uid',
+        chosenInstanceId: 'opt-2_2026-12-08',
+        nowIso: '2026-12-08T14:00:00.000Z',
+      }),
+    ).rejects.toThrow(UnauthorizedActorError);
+
     const outcome = await chooseTaskOption(store, {
       familyId: 'fam-silva',
       actorUid: 'lucas-uid',
@@ -131,9 +237,114 @@ describe('Application Use Cases — Scenarios A through E', () => {
     expect(outcome.chosen.status).toBe('IN_PROGRESS');
     expect(outcome.skipped).toHaveLength(2);
     expect(outcome.skipped.every((t) => t.status === 'SKIPPED_BY_CHOICE')).toBe(true);
+
+    // Selecting an already-skipped option fails
+    await expect(
+      chooseTaskOption(store, {
+        familyId: 'fam-silva',
+        actorUid: 'lucas-uid',
+        chosenInstanceId: 'opt-1_2026-12-08',
+        nowIso: '2026-12-08T14:01:00.000Z',
+      }),
+    ).rejects.toThrow(InvalidStateTransitionError);
   });
 
-  it('Scenario B & C: help request generates priority alert, concurrent confirm by Ana & Bruno credits points strictly once', async () => {
+  it('Scenario A: free ordering reorders tasks within a shift without colliding with other shifts', async () => {
+    const store = await setupFamiliaSilva();
+    const base: Omit<TaskTemplate, 'id' | 'title' | 'period'> = {
+      familyId: 'fam-silva',
+      childId: 'lucas',
+      icon: 'sun',
+      skillCategory: 'SELF_CARE',
+      steps: [],
+      recurrence: { frequency: 'ONCE', startDate: '2026-12-08' },
+      confirmationLevel: 'AUTO',
+      points: 10,
+      choiceMode: 'FREE_ORDER',
+      active: true,
+      createdBy: 'ana-uid',
+      createdAt: '2026-12-08T08:00:00.000Z',
+      updatedAt: '2026-12-08T08:00:00.000Z',
+    };
+
+    await upsertTaskTemplate(store, 'ana-uid', {
+      ...base,
+      id: 'm1',
+      title: 'Escovar dentes',
+      period: 'MORNING',
+    });
+    await upsertTaskTemplate(store, 'ana-uid', {
+      ...base,
+      id: 'a1',
+      title: 'Arrumar mesa',
+      period: 'AFTERNOON',
+    });
+    await upsertTaskTemplate(store, 'ana-uid', {
+      ...base,
+      id: 'a2',
+      title: 'Guardar brinquedos',
+      period: 'AFTERNOON',
+    });
+
+    await materializeDailyTasks(store, {
+      familyId: 'fam-silva',
+      childId: 'lucas',
+      dateStr: '2026-12-08',
+      nowIso: '2026-12-08T08:05:00.000Z',
+    });
+
+    const reordered = await reorderShiftTasks(store, {
+      familyId: 'fam-silva',
+      actorUid: 'lucas-uid',
+      childId: 'lucas',
+      scheduledDate: '2026-12-08',
+      period: 'AFTERNOON',
+      orderedInstanceIds: ['a2_2026-12-08', 'a1_2026-12-08'],
+      nowIso: '2026-12-08T13:00:00.000Z',
+    });
+
+    expect(reordered.map((t) => `${t.id}:${t.orderIndex}`)).toEqual([
+      'm1_2026-12-08:0',
+      'a2_2026-12-08:1',
+      'a1_2026-12-08:2',
+    ]);
+
+    await expect(
+      reorderShiftTasks(store, {
+        familyId: 'fam-silva',
+        actorUid: 'lucas-uid',
+        childId: 'lucas',
+        scheduledDate: '2026-12-08',
+        period: 'AFTERNOON',
+        orderedInstanceIds: ['m1_2026-12-08'],
+        nowIso: '2026-12-08T13:01:00.000Z',
+      }),
+    ).rejects.toThrow(ValidationError);
+
+    await expect(
+      reorderShiftTasks(store, {
+        familyId: 'fam-silva',
+        actorUid: 'lucas-uid',
+        childId: 'lucas',
+        scheduledDate: '2026-12-08',
+        orderedInstanceIds: ['a1_2026-12-08', 'a1_2026-12-08'],
+        nowIso: '2026-12-08T13:02:00.000Z',
+      }),
+    ).rejects.toThrow(ValidationError);
+
+    await expect(
+      reorderShiftTasks(store, {
+        familyId: 'fam-silva',
+        actorUid: 'lucas-uid',
+        childId: 'lucas',
+        scheduledDate: '2026-12-08',
+        orderedInstanceIds: ['missing-id'],
+        nowIso: '2026-12-08T13:03:00.000Z',
+      }),
+    ).rejects.toThrow(EntityNotFoundError);
+  });
+
+  it('Scenario B & C: guided steps, pause/resume, help request alert, revision loop, and concurrent confirm idempotency', async () => {
     const store = await setupFamiliaSilva();
     await upsertTaskTemplate(store, 'ana-uid', {
       id: 'tpl-math',
@@ -142,9 +353,13 @@ describe('Application Use Cases — Scenarios A through E', () => {
       title: 'Lição de matemática',
       icon: 'book',
       skillCategory: 'STUDIES',
-      steps: [{ id: 's1', title: 'Abrir caderno', order: 0 }],
+      steps: [
+        { id: 's1', title: 'Abrir caderno', order: 0 },
+        { id: 's2', title: 'Resolver 3 exercícios', order: 1 },
+      ],
       recurrence: { frequency: 'DAILY', startDate: '2026-12-08' },
       period: 'AFTERNOON',
+      timerMinutes: 20,
       confirmationLevel: 'GUARDIAN_REQUIRED',
       points: 30,
       choiceMode: 'NONE',
@@ -170,6 +385,30 @@ describe('Application Use Cases — Scenarios A through E', () => {
       nowIso: '2026-12-08T15:00:00.000Z',
     });
 
+    const withStep = await toggleTaskStep(store, {
+      familyId: 'fam-silva',
+      actorUid: 'lucas-uid',
+      instanceId,
+      stepId: 's1',
+      nowIso: '2026-12-08T15:02:00.000Z',
+    });
+    expect(withStep.steps[0]?.completed).toBe(true);
+
+    const paused = await pauseTask(store, {
+      familyId: 'fam-silva',
+      actorUid: 'lucas-uid',
+      instanceId,
+      nowIso: '2026-12-08T15:03:00.000Z',
+    });
+    expect(paused.status).toBe('PAUSED');
+
+    await startOrResumeTask(store, {
+      familyId: 'fam-silva',
+      actorUid: 'lucas-uid',
+      instanceId,
+      nowIso: '2026-12-08T15:04:00.000Z',
+    });
+
     await requestTaskHelp(store, {
       familyId: 'fam-silva',
       actorUid: 'lucas-uid',
@@ -182,7 +421,7 @@ describe('Application Use Cases — Scenarios A through E', () => {
     const alerts = await store.alerts.listAlerts('fam-silva');
     expect(alerts.some((a) => a.type === 'HELP_REQUESTED' && a.severity === 'PRIORITY')).toBe(true);
 
-    // Child cannot confirm own GUARDIAN_REQUIRED task
+    // Child resumes, completes -> guardian requests gentle revision -> child resumes and completes again
     await startOrResumeTask(store, {
       familyId: 'fam-silva',
       actorUid: 'lucas-uid',
@@ -190,21 +429,51 @@ describe('Application Use Cases — Scenarios A through E', () => {
       nowIso: '2026-12-08T15:15:00.000Z',
     });
 
-    const completed = await completeTask(store, {
+    const firstSubmit = await completeTask(store, {
       familyId: 'fam-silva',
       actorUid: 'lucas-uid',
       instanceId,
       nowIso: '2026-12-08T15:20:00.000Z',
     });
-    expect(completed.task.status).toBe('AWAITING_CONFIRMATION');
-    expect(completed.pointsCredited).toBe(false);
+    expect(firstSubmit.task.status).toBe('AWAITING_CONFIRMATION');
+    expect(firstSubmit.pointsCredited).toBe(false);
 
+    const needsRev = await requestTaskRevision(store, {
+      familyId: 'fam-silva',
+      actorUid: 'bruno-uid',
+      instanceId,
+      note: 'Faltou o exercício 3.',
+      nowIso: '2026-12-08T15:21:00.000Z',
+    });
+    expect(needsRev.status).toBe('NEEDS_REVISION');
+
+    await startOrResumeTask(store, {
+      familyId: 'fam-silva',
+      actorUid: 'lucas-uid',
+      instanceId,
+      nowIso: '2026-12-08T15:22:00.000Z',
+    });
+    await toggleTaskStep(store, {
+      familyId: 'fam-silva',
+      actorUid: 'lucas-uid',
+      instanceId,
+      stepId: 's2',
+      nowIso: '2026-12-08T15:23:00.000Z',
+    });
+    await completeTask(store, {
+      familyId: 'fam-silva',
+      actorUid: 'lucas-uid',
+      instanceId,
+      nowIso: '2026-12-08T15:24:00.000Z',
+    });
+
+    // Child cannot confirm own GUARDIAN_REQUIRED task
     await expect(
       confirmTask(store, {
         familyId: 'fam-silva',
         actorUid: 'lucas-uid',
         instanceId,
-        nowIso: '2026-12-08T15:21:00.000Z',
+        nowIso: '2026-12-08T15:24:30.000Z',
       }),
     ).rejects.toThrow(UnauthorizedActorError);
 
@@ -238,7 +507,7 @@ describe('Application Use Cases — Scenarios A through E', () => {
     expect(summary.achievements.map((a) => a.code)).toContain('BRAVE_COMMUNICATOR');
   });
 
-  it('Scenario C + E: atomic redemption reservation, double-click idempotency, reversal and ON_HOLD_BALANCE', async () => {
+  it('Scenario C + E: atomic redemption reservation, double-click idempotency, reversal, ON_HOLD_BALANCE and subsequent recovery', async () => {
     const store = await setupFamiliaSilva();
 
     await upsertReward(store, 'ana-uid', {
@@ -265,7 +534,7 @@ describe('Application Use Cases — Scenarios A through E', () => {
       updatedAt: '2026-12-08T09:00:00.000Z',
     });
 
-    // Two tasks worth 40 + 30 = 70 points
+    // Two tasks worth 40 + 30 = 70 points + extra 30-pt task for later recovery
     await upsertTaskTemplate(store, 'ana-uid', {
       id: 'tpl-1',
       familyId: 'fam-silva',
@@ -304,6 +573,25 @@ describe('Application Use Cases — Scenarios A through E', () => {
       updatedAt: '2026-12-08T09:00:00.000Z',
     });
 
+    await upsertTaskTemplate(store, 'ana-uid', {
+      id: 'tpl-3',
+      familyId: 'fam-silva',
+      childId: 'marina',
+      title: 'Ajudar no jantar',
+      icon: 'utensils',
+      skillCategory: 'COEXISTENCE',
+      steps: [],
+      recurrence: { frequency: 'ONCE', startDate: '2026-12-09' },
+      period: 'NIGHT',
+      confirmationLevel: 'AUTO',
+      points: 30,
+      choiceMode: 'NONE',
+      active: true,
+      createdBy: 'ana-uid',
+      createdAt: '2026-12-08T09:00:00.000Z',
+      updatedAt: '2026-12-08T09:00:00.000Z',
+    });
+
     await materializeDailyTasks(store, {
       familyId: 'fam-silva',
       childId: 'marina',
@@ -326,13 +614,14 @@ describe('Application Use Cases — Scenarios A through E', () => {
       });
     }
 
-    // Batch confirm both
-    await confirmTasksBatch(store, {
+    // Batch confirm both, plus duplicate in batch stays idempotent
+    const batchResults = await confirmTasksBatch(store, {
       familyId: 'fam-silva',
       actorUid: 'bruno-uid',
-      instanceIds: ['tpl-1_2026-12-08', 'tpl-2_2026-12-08'],
+      instanceIds: ['tpl-1_2026-12-08', 'tpl-2_2026-12-08', 'tpl-2_2026-12-08'],
       nowIso: '2026-12-08T12:00:00.000Z',
     });
+    expect(batchResults.map((r) => r.confirmedNow)).toEqual([true, true, false]);
 
     // Double-click redemption with same idempotencyKey reserves only once
     const r1 = await requestRedemption(store, {
@@ -397,6 +686,16 @@ describe('Application Use Cases — Scenarios A through E', () => {
     expect(revert.reversalCreated).toBe(true);
     expect(revert.heldRedemptions.map((r) => r.id)).toEqual(['red-2']);
 
+    // Idempotent second revert call does not create duplicate reversal
+    const secondRevert = await revertCompletedTask(store, {
+      familyId: 'fam-silva',
+      actorUid: 'bruno-uid',
+      instanceId: 'tpl-2_2026-12-08',
+      reason: 'Duplicado',
+      nowIso: '2026-12-08T14:01:00.000Z',
+    });
+    expect(secondRevert.reversalCreated).toBe(false);
+
     // Cannot approve held redemption without sufficient balance
     await expect(
       resolveRedemption(store, {
@@ -419,6 +718,92 @@ describe('Application Use Cases — Scenarios A through E', () => {
     expect(approved.redemption.status).toBe('APPROVED');
     expect(approved.balance.totalPoints).toBe(0);
     expect(approved.balance.reservedPoints).toBe(0);
+
+    // Marina completes AUTO task on 2026-12-09 (30 pts) -> held red-2 can now be approved!
+    await materializeDailyTasks(store, {
+      familyId: 'fam-silva',
+      childId: 'marina',
+      dateStr: '2026-12-09',
+      nowIso: '2026-12-09T09:00:00.000Z',
+    });
+    await startOrResumeTask(store, {
+      familyId: 'fam-silva',
+      actorUid: 'marina-uid',
+      instanceId: 'tpl-3_2026-12-09',
+      nowIso: '2026-12-09T19:00:00.000Z',
+    });
+    await completeTask(store, {
+      familyId: 'fam-silva',
+      actorUid: 'marina-uid',
+      instanceId: 'tpl-3_2026-12-09',
+      nowIso: '2026-12-09T19:15:00.000Z',
+    });
+
+    const recovered = await resolveRedemption(store, {
+      familyId: 'fam-silva',
+      actorUid: 'ana-uid',
+      redemptionId: 'red-2',
+      decision: 'APPROVE',
+      nowIso: '2026-12-09T19:30:00.000Z',
+    });
+    expect(recovered.redemption.status).toBe('APPROVED');
+    expect(recovered.balance.totalPoints).toBe(0);
+  });
+
+  it('expires overdue PENDING tasks without punishing balance', async () => {
+    const store = await setupFamiliaSilva();
+    await upsertTaskTemplate(store, 'ana-uid', {
+      id: 'tpl-old',
+      familyId: 'fam-silva',
+      childId: 'lucas',
+      title: 'Arrumar brinquedos',
+      icon: 'toy',
+      skillCategory: 'ORGANIZATION',
+      steps: [],
+      recurrence: { frequency: 'DAILY', startDate: '2026-12-08' },
+      period: 'NIGHT',
+      confirmationLevel: 'AUTO',
+      points: 20,
+      choiceMode: 'NONE',
+      active: true,
+      createdBy: 'ana-uid',
+      createdAt: '2026-12-08T08:00:00.000Z',
+      updatedAt: '2026-12-08T08:00:00.000Z',
+    });
+
+    await materializeDailyTasks(store, {
+      familyId: 'fam-silva',
+      childId: 'lucas',
+      dateStr: '2026-12-08',
+      nowIso: '2026-12-08T08:05:00.000Z',
+    });
+    await materializeDailyTasks(store, {
+      familyId: 'fam-silva',
+      childId: 'lucas',
+      dateStr: '2026-12-09',
+      nowIso: '2026-12-09T08:05:00.000Z',
+    });
+
+    const expired = await expirePendingTasks(store, {
+      familyId: 'fam-silva',
+      actorUid: 'ana-uid',
+      beforeDateStr: '2026-12-09',
+      nowIso: '2026-12-09T08:10:00.000Z',
+    });
+
+    expect(expired.map((t) => t.id)).toEqual(['tpl-old_2026-12-08']);
+    expect(expired[0]?.status).toBe('EXPIRED');
+
+    const today = await store.tasks.getInstance('fam-silva', 'tpl-old_2026-12-09');
+    expect(today?.status).toBe('PENDING');
+
+    const progress = await getChildProgressSummary(store, {
+      familyId: 'fam-silva',
+      actorUid: 'ana-uid',
+      childId: 'lucas',
+    });
+    expect(progress.balance.totalPoints).toBe(0);
+    expect(progress.ledger).toHaveLength(0);
   });
 
   it('persists accessibility preferences per child', async () => {
