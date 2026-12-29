@@ -1,8 +1,9 @@
 import { describe, expect, it } from 'vitest';
-import { updateChildAccessibilityPrefs } from '@parenting-tools/application';
+import { startOrResumeTask, toggleTaskStep, updateChildAccessibilityPrefs } from '@parenting-tools/application';
 import { CHILD_TOUCH_TARGET_DP, MIN_TOUCH_TARGET_DP } from '@parenting-tools/design-tokens';
 import {
   DEFAULT_ACCESSIBILITY_PREFERENCES,
+  evaluateTaskTimer,
   type SchoolEvent,
   type TaskInstance,
 } from '@parenting-tools/domain';
@@ -161,5 +162,56 @@ describe('Mobile Device Login, PIN Protection & Meu Dia Model (Card #11)', () =>
     expect(simpleModel.canGoPrevious).toBe(true);
     expect(simpleModel.canGoNext).toBe(true);
     expect(simpleModel.todaySchoolReminder?.id).toBe('e1');
+  });
+});
+
+describe('Guided Task and Focus Mode (Card #14)', () => {
+  it('provides seeded steps and a timer that warns without failing the task', async () => {
+    const store = await createMobileDemoStore(new Date('2026-12-28T10:00:00.000Z'));
+    const task = await store.tasks.getInstance(
+      MOBILE_DEMO_FAMILY_ID,
+      'lucas-escovar_2026-12-28',
+    );
+
+    expect(task?.steps).toHaveLength(3);
+    expect(task?.timerMinutes).toBe(5);
+
+    await startOrResumeTask(store, {
+      familyId: MOBILE_DEMO_FAMILY_ID,
+      actorUid: 'lucas-uid',
+      instanceId: 'lucas-escovar_2026-12-28',
+      nowIso: '2026-12-28T10:01:00.000Z',
+    });
+
+    const stepped = await toggleTaskStep(store, {
+      familyId: MOBILE_DEMO_FAMILY_ID,
+      actorUid: 'lucas-uid',
+      instanceId: 'lucas-escovar_2026-12-28',
+      stepId: 'pegar-escova',
+      completed: true,
+      nowIso: '2026-12-28T10:02:00.000Z',
+    });
+    expect(stepped.steps.find((step) => step.id === 'pegar-escova')?.completed).toBe(true);
+
+    const beforeEnd = evaluateTaskTimer({
+      timerMinutes: 5,
+      elapsedSeconds: 240,
+      soundEnabled: true,
+      reducedMotion: false,
+    });
+    expect(beforeEnd.remainingSeconds).toBe(60);
+    expect(beforeEnd.isTimeUp).toBe(false);
+
+    const atEnd = evaluateTaskTimer({
+      timerMinutes: 5,
+      elapsedSeconds: 301,
+      soundEnabled: false,
+      reducedMotion: true,
+    });
+    expect(atEnd.remainingSeconds).toBe(0);
+    expect(atEnd.isTimeUp).toBe(true);
+    expect(atEnd.shouldEmitSoftWarning).toBe(true);
+    expect(atEnd.shouldEmitSound).toBe(false);
+    expect(atEnd.shouldFailTask).toBe(false);
   });
 });
