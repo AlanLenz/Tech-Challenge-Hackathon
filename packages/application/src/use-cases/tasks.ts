@@ -461,7 +461,8 @@ export async function completeTask(
       pointsCredited = credit.ledgerCredited;
     } else if (result.task.status === 'AWAITING_CONFIRMATION') {
       await repos.alerts.upsertAlert({
-        id: `confirm_${task.id}`,
+        // A new id per submission: the child may create alerts but not rewrite them.
+        id: `confirm_${task.id}_${params.nowIso}`,
         familyId: task.familyId,
         childId: task.childId,
         type: 'AWAITING_CONFIRMATION',

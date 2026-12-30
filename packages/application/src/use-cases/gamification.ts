@@ -19,14 +19,51 @@ export async function upsertReward(
   actorUid: string,
   reward: Reward,
 ): Promise<Reward> {
-  if (reward.costPoints <= 0) {
-    throw new ValidationError('Reward costPoints must be greater than zero.');
+  if (
+    !Number.isInteger(reward.costPoints) ||
+    reward.costPoints <= 0 ||
+    reward.costPoints > 100000
+  ) {
+    throw new ValidationError('Reward costPoints must be an integer greater than zero.');
+  }
+  if (!reward.title.trim() || reward.title.length > 200) {
+    throw new ValidationError('Reward title is required.');
   }
 
   return tx.runInTransaction(async (repos) => {
     await requireFamilyMember(repos, reward.familyId, actorUid, ['GUARDIAN']);
     await repos.gamification.upsertReward(reward);
     return reward;
+  });
+}
+
+/** Active rewards of the family store, cheapest first. */
+export async function listRewards(
+  tx: TransactionRunner,
+  params: { familyId: string; actorUid: string },
+): Promise<Reward[]> {
+  return tx.runInTransaction(async (repos) => {
+    await requireFamilyMember(repos, params.familyId, params.actorUid);
+    const rewards = await repos.gamification.listRewards(params.familyId);
+    return rewards.filter((r) => r.active).sort((a, b) => a.costPoints - b.costPoints);
+  });
+}
+
+/** Redemptions of every child still waiting for a guardian decision, oldest first. */
+export async function listOpenRedemptions(
+  tx: TransactionRunner,
+  params: { familyId: string; actorUid: string },
+): Promise<Redemption[]> {
+  return tx.runInTransaction(async (repos) => {
+    await requireFamilyMember(repos, params.familyId, params.actorUid, ['GUARDIAN']);
+    const children = await repos.families.listChildren(params.familyId);
+    const perChild = await Promise.all(
+      children.map((child) => repos.gamification.listRedemptions(params.familyId, child.id)),
+    );
+    return perChild
+      .flat()
+      .filter((r) => r.status === 'REDEMPTION_REQUESTED' || r.status === 'ON_HOLD_BALANCE')
+      .sort((a, b) => a.requestedAt.localeCompare(b.requestedAt));
   });
 }
 

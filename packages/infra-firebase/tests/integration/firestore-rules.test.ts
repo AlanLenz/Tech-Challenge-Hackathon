@@ -15,18 +15,34 @@ import {
   createFamily,
   getChildProgressSummary,
   inviteGuardian,
+  resolveRedemption,
+  requestTaskRevision,
+  listRewards,
+  listOpenRedemptions,
+  getGuardianBoard,
+  listSchoolEvents,
+  listTaskTemplates,
   materializeDailyTasks,
   pauseTask,
   reorderShiftTasks,
   requestRedemption,
   requestTaskHelp,
+  retireTaskTemplates,
   revertCompletedTask,
+  saveTaskActivity,
+  deleteSchoolEvent,
   startOrResumeTask,
   toggleTaskStep,
   upsertChildProfile,
   upsertReward,
+  upsertSchoolEvent,
   upsertTaskTemplate,
 } from '@parenting-tools/application';
+import {
+  DEFAULT_ACCESSIBILITY_PREFERENCES,
+  type SchoolEvent,
+  type TaskTemplate,
+} from '@parenting-tools/domain';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { FirestoreTransactionRunner } from '../../src/index.js';
 
@@ -860,5 +876,135 @@ describe('Firestore Security Rules & Emulator Integration', () => {
       nowIso: '2026-12-09T14:05:00.000Z',
     });
     expect(updatedStep.steps[0]?.completed).toBe(true);
+  });
+
+  it('runs the Web routine and school agenda CRUD through the real rules', async () => {
+    const tx = new FirestoreTransactionRunner(
+      testEnv.authenticatedContext('ana-uid').firestore() as unknown as Firestore,
+    );
+    const familyId = 'fam-a';
+    const actorUid = 'ana-uid';
+    const nowIso = '2026-12-28T12:00:00.000Z';
+    const todayStr = '2026-12-28';
+    await upsertChildProfile(tx, {
+      familyId,
+      actorUid,
+      childId: 'lucas',
+      authUid: 'lucas-uid',
+      name: 'Lucas',
+      age: 7,
+      avatarIcon: 'sprout',
+      pinHash: '1234',
+      accessibilityPrefs: DEFAULT_ACCESSIBILITY_PREFERENCES,
+      nowIso,
+    });
+    const template: TaskTemplate = {
+      id: 'routine-1',
+      familyId,
+      childId: 'lucas',
+      title: 'Regar as plantas',
+      icon: 'sprout',
+      skillCategory: 'ORGANIZATION',
+      steps: [{ id: 's1', title: 'Encher o regador', order: 0 }],
+      recurrence: { frequency: 'DAILY', startDate: todayStr },
+      period: 'MORNING',
+      scheduledTime: '08:00',
+      confirmationLevel: 'AUTO',
+      points: 10,
+      choiceMode: 'NONE',
+      active: true,
+      createdBy: actorUid,
+      createdAt: nowIso,
+      updatedAt: nowIso,
+    };
+    const base = { familyId, actorUid, todayStr, nowIso };
+    const todayTasks = () =>
+      tx.direct.tasks.listInstancesByChildAndDate(familyId, 'lucas', todayStr);
+
+    await saveTaskActivity(tx, { ...base, templates: [template] });
+    expect(await todayTasks()).toHaveLength(1);
+
+    const untimed = { ...template };
+    delete untimed.scheduledTime;
+    await saveTaskActivity(tx, {
+      ...base,
+      templates: [{ ...untimed, title: 'Regar o jardim' }],
+      replaceTemplateIds: [template.id],
+    });
+    expect((await todayTasks())[0]?.title).toBe('Regar o jardim');
+    expect(await listTaskTemplates(tx, base)).toHaveLength(1);
+
+    // Weekly panel, revision and store reads used by the Web screens.
+    const childTx = new FirestoreTransactionRunner(
+      testEnv.authenticatedContext('lucas-uid').firestore() as unknown as Firestore,
+    );
+    const [instance] = await todayTasks();
+    const asChild = { familyId, actorUid: 'lucas-uid', instanceId: instance!.id, nowIso };
+    const asGuardian = { ...asChild, actorUid };
+    const week = { ...base, weekStart: todayStr, weekEnd: '2027-01-03', today: todayStr };
+    await saveTaskActivity(tx, {
+      ...base,
+      templates: [{ ...untimed, title: 'Regar o jardim', confirmationLevel: 'GUARDIAN_REQUIRED' }],
+      replaceTemplateIds: [template.id],
+    });
+    await startOrResumeTask(childTx, asChild);
+    await completeTask(childTx, asChild);
+    expect((await getGuardianBoard(tx, week)).queue).toHaveLength(1);
+    await requestTaskRevision(tx, { ...asGuardian, note: 'Faltou um vaso' });
+    await startOrResumeTask(childTx, asChild);
+    // Resubmitted later: its alert is a new document, which a child is allowed to create.
+    await completeTask(childTx, { ...asChild, nowIso: '2026-12-28T13:00:00.000Z' });
+    await confirmTask(tx, asGuardian);
+    const board = await getGuardianBoard(tx, week);
+    expect(board.history[0]?.confirmedBy).toBe(actorUid);
+    expect(board.weekTasks).toHaveLength(7);
+
+    const reward = {
+      id: 'reward-1',
+      familyId,
+      title: 'Cinema',
+      icon: 'star',
+      costPoints: 10,
+      active: true,
+      createdBy: actorUid,
+      createdAt: nowIso,
+      updatedAt: nowIso,
+    };
+    await upsertReward(tx, actorUid, reward);
+    expect(await listRewards(tx, base)).toHaveLength(1);
+    await requestRedemption(childTx, {
+      familyId,
+      actorUid: 'lucas-uid',
+      childId: 'lucas',
+      rewardId: reward.id,
+      redemptionId: 'red-1',
+      idempotencyKey: 'key-1',
+      nowIso,
+    });
+    expect(await listOpenRedemptions(tx, base)).toHaveLength(1);
+    await resolveRedemption(tx, { ...base, redemptionId: 'red-1', decision: 'APPROVE' });
+    expect(await listOpenRedemptions(tx, base)).toEqual([]);
+    await upsertReward(tx, actorUid, { ...reward, active: false });
+    expect(await listRewards(tx, base)).toEqual([]);
+
+    await retireTaskTemplates(tx, { ...base, templateIds: [template.id] });
+    expect((await todayTasks())[0]?.status).toBe('COMPLETED');
+
+    const event: SchoolEvent = {
+      id: 'evt-1',
+      familyId,
+      childId: 'lucas',
+      title: 'Prova',
+      type: 'EXAM',
+      date: todayStr,
+      createdBy: actorUid,
+      createdAt: nowIso,
+      updatedAt: nowIso,
+    };
+    await upsertSchoolEvent(tx, actorUid, event);
+    await upsertSchoolEvent(tx, actorUid, { ...event, title: 'Prova de história' });
+    expect((await listSchoolEvents(tx, base))[0]?.title).toBe('Prova de história');
+    await deleteSchoolEvent(tx, { familyId, actorUid, eventId: event.id });
+    expect(await listSchoolEvents(tx, base)).toEqual([]);
   });
 });

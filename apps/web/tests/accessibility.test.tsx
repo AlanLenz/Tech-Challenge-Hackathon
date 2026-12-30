@@ -126,7 +126,7 @@ describe('AppShell with in-memory repositories', () => {
 
     await screen.findByText('Aprovado! Marina ganhou 20 pontos.');
     screen.getByText('Tudo em dia! Nada esperando confirmação.');
-    screen.getByText(/Ana aprovou “Fazer a lição de matemática”/);
+    screen.getAllByText(/Ana aprovou “Fazer a lição de matemática”/);
     expect(document.activeElement).toBe(
       screen.getByRole('heading', { name: 'Fila de confirmação' }),
     );

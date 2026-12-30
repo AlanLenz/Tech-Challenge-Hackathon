@@ -39,6 +39,8 @@ export interface TaskRepository {
   listTemplatesByChild(familyId: string, childId: string): Promise<TaskTemplate[]>;
   saveInstances(instances: readonly TaskInstance[]): Promise<void>;
   upsertInstance(instance: TaskInstance): Promise<void>;
+  /** Only for not-yet-started occurrences made obsolete by a template change. */
+  deleteInstance(familyId: string, instanceId: string): Promise<void>;
   getInstance(familyId: string, instanceId: string): Promise<TaskInstance | null>;
   listInstancesByChildAndDate(
     familyId: string,

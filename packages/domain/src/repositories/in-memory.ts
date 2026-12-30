@@ -134,6 +134,9 @@ export class InMemoryStore implements UnitOfWorkRepositories, TransactionRunner 
     upsertInstance: async (instance) => {
       this.instancesMap.set(`${instance.familyId}:${instance.id}`, clone(instance));
     },
+    deleteInstance: async (familyId, instanceId) => {
+      this.instancesMap.delete(`${familyId}:${instanceId}`);
+    },
     getInstance: async (familyId, instanceId) => {
       const i = this.instancesMap.get(`${familyId}:${instanceId}`);
       return i ? clone(i) : null;

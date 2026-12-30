@@ -2,12 +2,7 @@
 
 import { useCallback, useEffect, useState } from 'react';
 import { getWeeklyOrDailyTimeline } from '@parenting-tools/application';
-import type {
-  AuditLogEntry,
-  InMemoryStore,
-  SchoolEvent,
-  TaskInstance,
-} from '@parenting-tools/domain';
+import type { InMemoryStore, SchoolEvent, TaskInstance } from '@parenting-tools/domain';
 import { useFeedbackSound } from '@/accessibility/useFeedbackSound';
 import { addDays, DEMO_FAMILY_ID, toLocalDate, type ActiveProfile } from '@/demo/demo-family';
 import type { Feedback } from './ui/FeedbackMessage';
@@ -22,12 +17,11 @@ export interface ActionParams {
 interface BoardData {
   tasks: TaskInstance[];
   events: SchoolEvent[];
-  history: AuditLogEntry[];
 }
 
 /**
- * Today's tasks and the next 7 days of school events, read through the application use cases
- * on the in-memory repositories, plus a runner for task actions that reports the outcome.
+ * The child's day, read through the application use cases on the in-memory repositories: today's
+ * tasks (plus earlier ones waiting for an adjustment) and the next 7 days of school events.
  */
 export function useFamilyBoard(store: InMemoryStore, profile: ActiveProfile) {
   const playSound = useFeedbackSound();
@@ -38,20 +32,18 @@ export function useFamilyBoard(store: InMemoryStore, profile: ActiveProfile) {
   const load = useCallback(async (): Promise<BoardData> => {
     const now = new Date();
     const today = toLocalDate(now);
-    const [timeline, audit] = await Promise.all([
-      getWeeklyOrDailyTimeline(store, {
-        familyId,
-        actorUid: profile.uid,
-        startDate: today,
-        endDate: toLocalDate(addDays(now, 6)),
-        ...(profile.childId ? { childId: profile.childId } : {}),
-      }),
-      store.auditLogs.listByFamily(familyId),
-    ]);
+    const timeline = await getWeeklyOrDailyTimeline(store, {
+      familyId,
+      actorUid: profile.uid,
+      startDate: toLocalDate(addDays(now, -30)),
+      endDate: toLocalDate(addDays(now, 6)),
+      ...(profile.childId ? { childId: profile.childId } : {}),
+    });
     return {
-      tasks: timeline.tasks.filter((task) => task.scheduledDate === today),
-      events: timeline.schoolEvents,
-      history: audit.filter((entry) => entry.action === 'TASK_CONFIRMED').reverse(),
+      tasks: timeline.tasks.filter(
+        (task) => task.scheduledDate === today || task.status === 'NEEDS_REVISION',
+      ),
+      events: timeline.schoolEvents.filter((event) => event.date >= today),
     };
   }, [store, familyId, profile.uid, profile.childId]);
 
