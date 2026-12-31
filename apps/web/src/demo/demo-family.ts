@@ -1,10 +1,13 @@
 import {
   completeTask,
+  confirmTask,
   createFamily,
   materializeDailyTasks,
+  requestRedemption,
   requestTaskHelp,
   startOrResumeTask,
   upsertChildProfile,
+  upsertReward,
   upsertSchoolEvent,
   upsertTaskTemplate,
 } from '@parenting-tools/application';
@@ -137,6 +140,38 @@ const DEMO_SCHOOL_EVENTS: readonly {
   { id: 'feira', childId: 'lucas', title: 'Feira cultural da escola', type: 'EVENT', inDays: 4 },
 ];
 
+const DEMO_HISTORY_DAYS = 4;
+
+const DEMO_REWARDS = [
+  { id: 'jantar', title: 'Escolher o jantar', icon: 'utensils', costPoints: 30 },
+  { id: 'cinema', title: 'Noite de cinema em casa', icon: 'star', costPoints: 60 },
+  { id: 'parque', title: 'Passeio no parque com o cachorro', icon: 'paw', costPoints: 90 },
+] as const;
+
+/** Past days already done and approved, so the history, ledger and skills start with content. */
+async function seedHistory(store: InMemoryStore, familyId: string, now: Date): Promise<void> {
+  for (let daysAgo = DEMO_HISTORY_DAYS; daysAgo >= 1; daysAgo -= 1) {
+    const date = addDays(now, -daysAgo);
+    const nowIso = date.toISOString();
+    for (const childId of ['lucas', 'marina']) {
+      const instances = await materializeDailyTasks(store, {
+        familyId,
+        childId,
+        dateStr: toLocalDate(date),
+        nowIso,
+      });
+      for (const instance of instances) {
+        const child = { familyId, actorUid: `${childId}-uid`, instanceId: instance.id, nowIso };
+        await startOrResumeTask(store, child);
+        await completeTask(store, child);
+        if (instance.confirmationLevel === 'GUARDIAN_REQUIRED') {
+          await confirmTask(store, { ...child, actorUid: 'ana-uid' });
+        }
+      }
+    }
+  }
+}
+
 /** Família Silva on the in-memory repositories. Everything is lost on page reload. */
 export async function createDemoStore(now = new Date()): Promise<InMemoryStore> {
   const store = new InMemoryStore();
@@ -178,7 +213,7 @@ export async function createDemoStore(now = new Date()): Promise<InMemoryStore> 
       icon: task.icon,
       skillCategory: task.category,
       steps: [],
-      recurrence: { frequency: 'DAILY', startDate: today },
+      recurrence: { frequency: 'DAILY', startDate: toLocalDate(addDays(now, -DEMO_HISTORY_DAYS)) },
       period: task.period,
       confirmationLevel: task.confirmation,
       points: task.points,
@@ -204,6 +239,27 @@ export async function createDemoStore(now = new Date()): Promise<InMemoryStore> 
       updatedAt: nowIso,
     });
   }
+
+  await seedHistory(store, familyId, now);
+  for (const reward of DEMO_REWARDS) {
+    await upsertReward(store, 'ana-uid', {
+      ...reward,
+      familyId,
+      active: true,
+      createdBy: 'ana-uid',
+      createdAt: nowIso,
+      updatedAt: nowIso,
+    });
+  }
+  await requestRedemption(store, {
+    familyId,
+    actorUid: 'marina-uid',
+    childId: 'marina',
+    rewardId: 'cinema',
+    redemptionId: 'demo-redemption',
+    idempotencyKey: 'demo-redemption',
+    nowIso,
+  });
 
   const instanceIds = new Map<string, string>();
   for (const childId of ['lucas', 'marina']) {

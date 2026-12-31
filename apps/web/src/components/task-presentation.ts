@@ -1,4 +1,10 @@
-import type { DayPeriod, HelpRequestTag, TaskInstance, TaskStatus } from '@parenting-tools/domain';
+import type {
+  DayPeriod,
+  HelpRequestTag,
+  SchoolEvent,
+  TaskInstance,
+  TaskStatus,
+} from '@parenting-tools/domain';
 import { isIconName, type IconName } from './ui/Icon';
 
 export const PERIODS: Record<DayPeriod, { label: string; icon: IconName; className: string }> = {
@@ -13,6 +19,23 @@ export const HELP_TAG_LABELS: Record<HelpRequestTag, string> = {
   TOO_TIRED: 'Estou com cansaço',
   OTHER: 'Outra coisa',
 };
+
+export const EVENT_TYPES: Record<SchoolEvent['type'], string> = {
+  EXAM: 'Prova',
+  ASSIGNMENT: 'Entrega',
+  EVENT: 'Evento',
+};
+
+/** "Prova · Matemática · 08:00" */
+export function eventDetails(event: SchoolEvent): string {
+  return [EVENT_TYPES[event.type], event.subject, event.time].filter(Boolean).join(' · ');
+}
+
+/** YYYY-MM-DD as a date in the user's time zone. */
+export function parseLocalDate(value: string): Date {
+  const [year = 0, month = 1, day = 1] = value.split('-').map(Number);
+  return new Date(year, month - 1, day);
+}
 
 export function taskIcon(task: Pick<TaskInstance, 'icon'>): IconName {
   return isIconName(task.icon) ? task.icon : 'sprout';

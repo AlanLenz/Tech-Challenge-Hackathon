@@ -14,6 +14,9 @@ export async function upsertSchoolEvent(
   if (!event.title.trim()) {
     throw new ValidationError('School event title is required.');
   }
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(event.date)) {
+    throw new ValidationError('School event date is required.');
+  }
 
   return tx.runInTransaction(async (repos) => {
     await requireFamilyMember(repos, event.familyId, actorUid, ['GUARDIAN']);
@@ -29,6 +32,17 @@ export async function deleteSchoolEvent(
   return tx.runInTransaction(async (repos) => {
     await requireFamilyMember(repos, params.familyId, params.actorUid, ['GUARDIAN']);
     await repos.schoolEvents.deleteEvent(params.familyId, params.eventId);
+  });
+}
+
+/** Every school event of the family (past and future), ordered by date. */
+export async function listSchoolEvents(
+  tx: TransactionRunner,
+  params: { familyId: string; actorUid: string },
+): Promise<SchoolEvent[]> {
+  return tx.runInTransaction(async (repos) => {
+    await requireFamilyMember(repos, params.familyId, params.actorUid, ['GUARDIAN']);
+    return repos.schoolEvents.listEventsByDateRange(params.familyId, '0000-01-01', '9999-12-31');
   });
 }
 

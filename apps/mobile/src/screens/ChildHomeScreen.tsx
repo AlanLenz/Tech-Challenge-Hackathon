@@ -31,6 +31,10 @@ const TASK_EMOJI: Record<string, string> = {
   book: '📚',
   backpack: '🎒',
   star: '⭐',
+  smile: '😊',
+  utensils: '🍽️',
+  shirt: '👕',
+  paw: '🐾',
 };
 
 const HELP_OPTIONS: readonly { tag: HelpRequestTag; label: string; symbol: string }[] = [

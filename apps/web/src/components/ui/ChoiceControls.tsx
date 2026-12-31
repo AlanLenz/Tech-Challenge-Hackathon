@@ -71,6 +71,55 @@ export function ChoiceGroup<T extends string | number | boolean>({
   );
 }
 
+/** Same pills as ChoiceGroup, for picking several values (native checkboxes). */
+export function CheckboxGroup<T extends string | number>({
+  legend,
+  values,
+  options,
+  onChange,
+}: {
+  legend: string;
+  values: readonly T[];
+  options: readonly { value: T; label: string }[];
+  onChange: (values: T[]) => void;
+}) {
+  return (
+    <fieldset className="space-y-3">
+      <legend className="text-base font-semibold leading-5 text-ink">{legend}</legend>
+      <div className="flex flex-wrap gap-2">
+        {options.map((option) => {
+          const checked = values.includes(option.value);
+          return (
+            <label
+              key={option.value}
+              className={`focus-ring-within inline-flex min-h-[var(--touch-target)] cursor-pointer items-center gap-2 rounded-full border-2 px-5 text-base font-semibold leading-5 transition-colors duration-[var(--transition-duration)] ease-out ${
+                checked
+                  ? 'border-primary bg-primary text-on-primary'
+                  : 'border-border bg-surface text-ink hover:bg-surface-muted'
+              }`}
+            >
+              <input
+                type="checkbox"
+                checked={checked}
+                onChange={() =>
+                  onChange(
+                    checked
+                      ? values.filter((value) => value !== option.value)
+                      : [...values, option.value],
+                  )
+                }
+                className="sr-only"
+              />
+              {checked ? <Icon name="check" className="h-[1.125em] w-[1.125em]" /> : null}
+              {option.label}
+            </label>
+          );
+        })}
+      </div>
+    </fieldset>
+  );
+}
+
 export function Switch({
   label,
   checked,

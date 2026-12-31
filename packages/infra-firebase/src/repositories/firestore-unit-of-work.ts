@@ -156,6 +156,14 @@ function createScopedRepositories(db: Firestore, tx?: Transaction): UnitOfWorkRe
     },
     upsertInstance: async (instance: TaskInstance) =>
       setOne(doc(taskInstancesCollection(db, instance.familyId), instance.id), instance),
+    deleteInstance: async (familyId, instanceId) => {
+      const ref = doc(taskInstancesCollection(db, familyId), instanceId);
+      if (tx) {
+        tx.delete(ref);
+      } else {
+        await deleteDoc(ref);
+      }
+    },
     getInstance: async (familyId, instanceId) =>
       getOne(doc(taskInstancesCollection(db, familyId), instanceId)),
     listInstancesByChildAndDate: async (familyId, childId, scheduledDate) => {

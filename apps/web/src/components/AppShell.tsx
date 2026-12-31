@@ -19,13 +19,17 @@ import {
   type ActiveProfile,
 } from '@/demo/demo-family';
 import { AccessibilityPanel } from './AccessibilityPanel';
+import { AlertsView } from './AlertsView';
 import { AuthScreen } from './AuthScreen';
 import { AutonominhosLogo } from './AutonominhosLogo';
 import { ChildDay } from './ChildDay';
 import { FamilyManagementView } from './FamilyManagementView';
 import { GuardianDashboard } from './GuardianDashboard';
+import { RewardsView } from './RewardsView';
+import { RoutineView } from './RoutineView';
+import { SchoolAgendaView } from './SchoolAgendaView';
 import { Drawer } from './ui/Dialog';
-import { Icon } from './ui/Icon';
+import { Icon, type IconName } from './ui/Icon';
 
 interface Session {
   profile: ActiveProfile;
@@ -34,6 +38,17 @@ interface Session {
 
 const NAV_ITEM =
   'flex min-h-12 w-full items-center gap-3 rounded-[12px] px-3 text-left font-semibold leading-5';
+
+type Section = 'dashboard' | 'alerts' | 'routine' | 'school' | 'rewards' | 'family';
+
+const GUARDIAN_SECTIONS: readonly { id: Section; label: string; icon: IconName }[] = [
+  { id: 'dashboard', label: 'Painel da família', icon: 'calendar' },
+  { id: 'alerts', label: 'Alertas', icon: 'bell' },
+  { id: 'routine', label: 'Tarefas e rotina', icon: 'routine' },
+  { id: 'school', label: 'Agenda escolar', icon: 'school' },
+  { id: 'rewards', label: 'Loja e evolução', icon: 'gift' },
+  { id: 'family', label: 'Família e filhos', icon: 'family' },
+];
 
 function firstName(fullName: string): string {
   return fullName.trim().split(/\s+/)[0] || fullName;
@@ -70,7 +85,7 @@ export function AppShell({ startLoggedOut = false }: { startLoggedOut?: boolean 
       : { ...DEMO_PROFILES[0], familyId: DEMO_FAMILY_ID },
     preferences: DEFAULT_ACCESSIBILITY_PREFERENCES,
   }));
-  const [activeSection, setActiveSection] = useState<'dashboard' | 'family'>('dashboard');
+  const [activeSection, setActiveSection] = useState<Section>('dashboard');
   const [familyName, setFamilyName] = useState('Família Silva');
   const [familyMembers, setFamilyMembers] = useState<FamilyMember[]>([]);
   const [familyChildren, setFamilyChildren] = useState<ChildProfile[]>([]);
@@ -256,38 +271,29 @@ export function AppShell({ startLoggedOut = false }: { startLoggedOut?: boolean 
 
           <nav aria-label="Principal">
             <ul className="flex flex-wrap gap-1.5 lg:flex-col">
-              <li>
-                <button
-                  type="button"
-                  aria-current={activeSection === 'dashboard' ? 'page' : undefined}
-                  onClick={() => setActiveSection('dashboard')}
-                  className={`${NAV_ITEM} ${
-                    activeSection === 'dashboard'
-                      ? 'bg-primary-soft text-primary-ink'
-                      : 'text-ink hover:bg-surface-muted'
-                  }`}
-                >
-                  <Icon name={isGuardian ? 'calendar' : 'morning'} />
-                  {isGuardian ? 'Painel da família' : 'Meu dia'}
-                </button>
-              </li>
-              {isGuardian ? (
-                <li>
-                  <button
-                    type="button"
-                    aria-current={activeSection === 'family' ? 'page' : undefined}
-                    onClick={() => setActiveSection('family')}
-                    className={`${NAV_ITEM} ${
-                      activeSection === 'family'
-                        ? 'bg-primary-soft text-primary-ink'
-                        : 'text-ink hover:bg-surface-muted'
-                    }`}
-                  >
-                    <Icon name="family" />
-                    Família e filhos
-                  </button>
-                </li>
-              ) : null}
+              {(isGuardian
+                ? GUARDIAN_SECTIONS
+                : ([{ id: 'dashboard', label: 'Meu dia', icon: 'morning' }] as const)
+              ).map((item) => {
+                const current = isGuardian ? activeSection === item.id : true;
+                return (
+                  <li key={item.id}>
+                    <button
+                      type="button"
+                      aria-current={current ? 'page' : undefined}
+                      onClick={() => setActiveSection(item.id)}
+                      className={`${NAV_ITEM} ${
+                        current
+                          ? 'bg-primary-soft text-primary-ink'
+                          : 'text-ink hover:bg-surface-muted'
+                      }`}
+                    >
+                      <Icon name={item.icon} />
+                      {item.label}
+                    </button>
+                  </li>
+                );
+              })}
               <li>
                 <button
                   type="button"
@@ -352,10 +358,46 @@ export function AppShell({ startLoggedOut = false }: { startLoggedOut?: boolean 
               invites={familyInvites}
               onFamilyUpdated={() => refreshFamily(store, currentAccount.familyId!)}
             />
+          ) : isGuardian && activeSection === 'routine' ? (
+            <RoutineView
+              key={profile.id}
+              store={store}
+              familyId={currentAccount.familyId}
+              actorUid={profile.uid}
+              childrenProfiles={familyChildren}
+            />
+          ) : isGuardian && activeSection === 'school' ? (
+            <SchoolAgendaView
+              key={profile.id}
+              store={store}
+              familyId={currentAccount.familyId}
+              actorUid={profile.uid}
+              childrenProfiles={familyChildren}
+            />
+          ) : isGuardian && activeSection === 'alerts' ? (
+            <AlertsView
+              key={profile.id}
+              store={store}
+              familyId={currentAccount.familyId}
+              actorUid={profile.uid}
+              childrenProfiles={familyChildren}
+              members={familyMembers}
+              onOpenQueue={() => setActiveSection('dashboard')}
+            />
+          ) : isGuardian && activeSection === 'rewards' ? (
+            <RewardsView
+              key={profile.id}
+              store={store}
+              familyId={currentAccount.familyId}
+              actorUid={profile.uid}
+              childrenProfiles={familyChildren}
+              members={familyMembers}
+            />
           ) : isGuardian ? (
             <GuardianDashboard
               key={profile.id}
               store={store}
+              familyId={currentAccount.familyId}
               profile={profile}
               childrenProfiles={familyChildren}
               members={familyMembers}

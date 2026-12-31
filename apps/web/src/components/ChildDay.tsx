@@ -2,6 +2,7 @@
 
 import { useEffect, useId, useRef, useState, type Ref } from 'react';
 import {
+  chooseTaskOption,
   completeTask,
   pauseTask,
   requestTaskHelp,
@@ -11,15 +12,18 @@ import type {
   DayPeriod,
   HelpRequestTag,
   InMemoryStore,
+  SchoolEvent,
   TaskInstance,
 } from '@parenting-tools/domain';
 import { useAccessibility } from '@/accessibility/AccessibilityProvider';
-import type { ActiveProfile } from '@/demo/demo-family';
+import { toLocalDate, type ActiveProfile } from '@/demo/demo-family';
 import { HelpRequestModal } from './HelpRequestModal';
 import {
+  eventDetails,
   formatLongDate,
   greeting,
   isOpen,
+  parseLocalDate,
   PERIODS,
   pluralize,
   taskIcon,
@@ -49,6 +53,34 @@ function PeriodChip({ period, now }: { period: DayPeriod; now: boolean }) {
       {now ? `${label} · agora` : label}
     </span>
   );
+}
+
+const eventDateFormat = new Intl.DateTimeFormat('pt-BR', {
+  weekday: 'long',
+  day: 'numeric',
+  month: 'short',
+});
+
+/** School commitments share the timeline with tasks, but have nothing to "do" here. */
+function EventItem({ event, showDate }: { event: SchoolEvent; showDate?: boolean }) {
+  return (
+    <li className="flex flex-wrap items-center gap-4 rounded-md border-[length:var(--border-width)] border-border bg-surface p-4">
+      <span className="flex h-12 w-12 shrink-0 items-center justify-center rounded-[12px] bg-primary-soft text-primary-ink">
+        <Icon name="school" />
+      </span>
+      <div className="min-w-0 flex-1">
+        <p className="font-semibold leading-5 text-ink">{event.title}</p>
+        <p className="text-sm text-ink-muted">
+          {showDate ? `${eventDateFormat.format(parseLocalDate(event.date))} · ` : ''}
+          {eventDetails(event)}
+        </p>
+      </div>
+    </li>
+  );
+}
+
+function eventPeriod(event: SchoolEvent): DayPeriod | null {
+  return event.time ? currentPeriod(new Date(`${event.date}T${event.time}`)) : null;
 }
 
 interface FeaturedActions {
@@ -82,6 +114,9 @@ function FeaturedTaskCard({
         <PeriodChip period={task.period} now={task.period === currentPeriod(new Date())} />
         <StatusBadge status={status} />
       </div>
+      {task.choiceMode === 'PICK_ONE_OF_THREE' && canStart ? (
+        <p className="font-semibold text-primary-ink">Eu escolho: comece só uma das 3 opções.</p>
+      ) : null}
       <div className="flex h-[7.5rem] w-[7.5rem] items-center justify-center rounded-full bg-accent-soft text-accent-ink">
         <Icon name={taskIcon(task)} className="h-[3.75rem] w-[3.75rem]" strokeWidth={2.25} />
       </div>
@@ -93,6 +128,11 @@ function FeaturedTaskCard({
       >
         {task.title}
       </h3>
+      {status === 'NEEDS_REVISION' && task.revisionNote ? (
+        <p className="rounded-md bg-warning-bg px-4 py-3 font-semibold text-warning-text">
+          Pedido de ajuste: {task.revisionNote}
+        </p>
+      ) : null}
       <p className="flex items-center gap-1.5 text-ink-muted">
         <Icon name="star" className="h-[1.125em] w-[1.125em] text-achievement-text" />
         {pluralize(task.points, 'ponto', 'pontos')}
@@ -121,7 +161,9 @@ function FeaturedTaskCard({
           <p className="rounded-md bg-surface-muted px-4 py-3 text-ink">
             {status === 'AWAITING_CONFIRMATION'
               ? 'Você já fez esta! Agora é só esperar a confirmação.'
-              : 'Esta já está concluída.'}
+              : status === 'SKIPPED_BY_CHOICE'
+                ? 'Você escolheu outra opção. Tudo certo!'
+                : 'Esta já está concluída.'}
           </p>
         ) : null}
       </div>
@@ -146,14 +188,19 @@ export function ChildDay({ store, profile }: { store: InMemoryStore; profile: Ac
     return <p className="text-ink-muted">Carregando seu dia…</p>;
   }
 
-  const { tasks } = data;
+  const { tasks, events } = data;
+  const today = toLocalDate(new Date());
+  const todayEvents = events.filter((event) => event.date === today);
+  const allDayEvents = todayEvents.filter((event) => !event.time);
+  const laterEvents = events.filter((event) => event.date > today);
   const featured =
     tasks.find((task) => task.id === selectedId) ??
     tasks.find((task) => task.status === 'IN_PROGRESS') ??
     tasks.find(isOpen) ??
     tasks[0];
   const position = featured ? tasks.indexOf(featured) : 0;
-  const doneCount = tasks.filter((task) => !isOpen(task)).length;
+  const counted = tasks.filter((task) => task.status !== 'SKIPPED_BY_CHOICE');
+  const doneCount = counted.filter((task) => !isOpen(task)).length;
 
   const act = (
     task: TaskInstance,
@@ -175,7 +222,14 @@ export function ChildDay({ store, profile }: { store: InMemoryStore; profile: Ac
     start: () =>
       act(
         task,
-        (params) => startOrResumeTask(store, params),
+        (params) =>
+          task.choiceMode === 'PICK_ONE_OF_THREE' && task.status === 'PENDING'
+            ? chooseTaskOption(store, {
+                ...params,
+                chosenInstanceId: params.instanceId,
+                startImmediately: true,
+              })
+            : startOrResumeTask(store, params),
         () => ({ tone: 'info', message: `Bora! "${task.title}" começou.` }),
       ),
     complete: () =>
@@ -216,7 +270,7 @@ export function ChildDay({ store, profile }: { store: InMemoryStore; profile: Ac
           {formatLongDate(new Date())}
           {preferences.simpleMode
             ? null
-            : ` · ${doneCount} de ${pluralize(tasks.length, 'atividade', 'atividades')} feitas`}
+            : ` · ${doneCount} de ${pluralize(counted.length, 'atividade', 'atividades')} feitas`}
         </p>
       </div>
 
@@ -270,15 +324,29 @@ export function ChildDay({ store, profile }: { store: InMemoryStore; profile: Ac
             <h2 id="linha-heading" className="font-display text-2xl font-bold leading-8 text-ink">
               Minha linha do tempo
             </h2>
+            {allDayEvents.length > 0 ? (
+              <div className="space-y-3">
+                <h3 className="font-semibold text-ink">Hoje na escola</h3>
+                <ul className="space-y-3">
+                  {allDayEvents.map((event) => (
+                    <EventItem key={event.id} event={event} />
+                  ))}
+                </ul>
+              </div>
+            ) : null}
             {PERIOD_ORDER.map((period) => {
               const items = tasks.filter((task) => task.period === period);
-              if (items.length === 0) return null;
+              const periodEvents = todayEvents.filter((event) => eventPeriod(event) === period);
+              if (items.length === 0 && periodEvents.length === 0) return null;
               return (
                 <div key={period} className="space-y-3">
                   <h3>
                     <PeriodChip period={period} now={period === currentPeriod(new Date())} />
                   </h3>
                   <ul className="space-y-3">
+                    {periodEvents.map((event) => (
+                      <EventItem key={event.id} event={event} />
+                    ))}
                     {items.map((task) => (
                       <li
                         key={task.id}
@@ -307,6 +375,16 @@ export function ChildDay({ store, profile }: { store: InMemoryStore; profile: Ac
                 </div>
               );
             })}
+            {laterEvents.length > 0 ? (
+              <div className="space-y-3">
+                <h3 className="font-semibold text-ink">Próximos dias na escola</h3>
+                <ul className="space-y-3">
+                  {laterEvents.map((event) => (
+                    <EventItem key={event.id} event={event} showDate />
+                  ))}
+                </ul>
+              </div>
+            ) : null}
           </section>
         )}
       </div>
